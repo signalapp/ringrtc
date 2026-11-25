@@ -52,7 +52,6 @@ public final class GroupCall {
 
     @NonNull  private Kind                               kind;
               private long                               nativeCallManager;
-    @NonNull  private PeerConnectionFactory              factory;
 
     @NonNull  private Observer                           observer;
 
@@ -84,7 +83,6 @@ public final class GroupCall {
                       @NonNull  Observer              observer) {
         this.kind = kind;
         this.nativeCallManager = nativeCallManager;
-        this.factory = factory;
         this.observer = observer;
         this.clientId = INVALID_CLIENT_ID;
 
@@ -161,8 +159,6 @@ public final class GroupCall {
                 dredDurationByte,
                 svcConfig,
                 // Returns a borrowed RC.
-                factory.getNativePeerConnectionFactory(),
-                // Returns a borrowed RC.
                 call.outgoingAudioTrack.getNativeAudioTrack(),
                 // Returns a borrowed RC.
                 call.outgoingVideoTrack.getNativeVideoTrack());
@@ -213,8 +209,6 @@ public final class GroupCall {
                 audioLevelsIntervalMillis,
                 dredDurationByte,
                 svcConfig,
-                // Returns a borrowed RC.
-                factory.getNativePeerConnectionFactory(),
                 // Returns a borrowed RC.
                 call.outgoingAudioTrack.getNativeAudioTrack(),
                 // Returns a borrowed RC.
@@ -1381,7 +1375,6 @@ public final class GroupCall {
                                           int audioLevelsIntervalMillis,
                                           byte dredDuration,
                                           SvcConfig svcConfig,
-                                          long nativePeerConnectionFactory,
                                           long nativeAudioTrack,
                                           long nativeVideoTrack)
         throws CallException;
@@ -1397,7 +1390,6 @@ public final class GroupCall {
                                              int audioLevelsIntervalMillis,
                                              byte dredDuration,
                                              SvcConfig svcConfig,
-                                             long nativePeerConnectionFactory,
                                              long nativeAudioTrack,
                                              long nativeVideoTrack)
         throws CallException;

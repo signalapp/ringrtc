@@ -36,6 +36,7 @@ use crate::{
         call::Call,
         call_mutex::CallMutex,
         connection_fsm::{ConnectionEvent, ConnectionStateMachine},
+        endpoint::{IceConfig, LocalMedia},
         platform::Platform,
         signaling,
         util::{self, ptr_as_box, redact_string},
@@ -159,8 +160,6 @@ where
     rtp_observer_ptr: Option<webrtc::ptr::Unique<RffiRtpObserver>>,
     /// Application-specific incoming media
     incoming_media: Option<<T as Platform>::AppIncomingMedia>,
-    /// Application specific peer connection
-    app_connection: Option<<T as Platform>::AppConnection>,
     /// Boxed copy of the stats collector object shared for callbacks.
     stats_observer: Option<Box<StatsObserver>>,
 }
@@ -404,6 +403,9 @@ where
     incoming_video_sink: Option<Box<dyn VideoSink>>,
     /// Tracks when to send `ConnectionObserverEvent::LowBandwidthForVideo`.
     bwe_callback_state: BweCallbackState,
+
+    local_media: LocalMedia,
+    ice_config: IceConfig,
 }
 
 impl<T> fmt::Display for Connection<T>
@@ -490,6 +492,8 @@ where
             last_received_rtp_data_timestamp: Arc::clone(&self.last_received_rtp_data_timestamp),
             incoming_video_sink: self.incoming_video_sink.clone(),
             bwe_callback_state: self.bwe_callback_state,
+            local_media: self.local_media.clone(),
+            ice_config: self.ice_config.clone(),
         }
     }
 }
@@ -499,12 +503,15 @@ where
     T: Platform,
 {
     /// Create a new Connection.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         call: Call<T>,
         remote_device: DeviceId,
         connection_type: ConnectionType,
         call_config: CallConfig,
         audio_levels_interval: Option<Duration>,
+        local_media: LocalMedia,
+        ice_config: IceConfig,
         incoming_video_sink: Option<Box<dyn VideoSink>>,
     ) -> Result<Self> {
         // Create a FSM worker for this connection.
@@ -519,7 +526,6 @@ where
             connection_ptr: None,
             rtp_observer_ptr: None,
             incoming_media: None,
-            app_connection: None,
             stats_observer: None,
         };
 
@@ -579,6 +585,8 @@ where
             bwe_callback_state: BweCallbackState::CheckIfLow {
                 delayed_check_tick: 0,
             },
+            local_media,
+            ice_config,
         };
 
         connection.init_connection_ptr()?;
@@ -1062,6 +1070,21 @@ where
         self.audio_levels_interval
     }
 
+    /// Return the local outgoing media tracks for this connection.
+    pub fn local_media(&self) -> &LocalMedia {
+        &self.local_media
+    }
+
+    /// Return the ICE configuration for this connection.
+    pub fn ice_config(&self) -> &IceConfig {
+        &self.ice_config
+    }
+
+    /// Return the incoming video sink for this connection.
+    pub fn incoming_video_sink(&self) -> Option<Box<dyn VideoSink>> {
+        self.incoming_video_sink.clone()
+    }
+
     /// Set the incoming media.
     pub fn set_incoming_media(
         &self,
@@ -1078,31 +1101,6 @@ where
                 webrtc.incoming_media = Some(incoming_media);
                 Ok(())
             }
-        }
-    }
-
-    /// Set the application peer connection.
-    pub fn set_app_connection(&self, app_connection: <T as Platform>::AppConnection) -> Result<()> {
-        let mut webrtc = self.webrtc.lock()?;
-        match webrtc.app_connection {
-            Some(_) => Err(RingRtcError::AppConnectionAlreadySet(self.remote_device_id()).into()),
-            None => {
-                webrtc.app_connection = Some(app_connection);
-                Ok(())
-            }
-        }
-    }
-
-    /// Return a clone of the application peer connection.
-    pub fn app_connection(&self) -> Result<<T as Platform>::AppConnection> {
-        let webrtc = self.webrtc.lock()?;
-        match webrtc.app_connection.as_ref() {
-            Some(v) => Ok(v.clone()),
-            None => Err(RingRtcError::OptionValueNotSet(
-                String::from("app_connection()"),
-                String::from("app_connection"),
-            )
-            .into()),
         }
     }
 
@@ -1616,7 +1614,7 @@ where
             // When PeerConnection::SetRemoteDescription triggers PeerConnectionObserver::OnAddStream,
             // the MediaStream is wrapped via create_incoming_media, which does the following on different platforms:
             // - Android: wraps it in layers of JavaMediaStream/jni::JavaMediaStream.
-            // - iOS: wraps it in layers of IosMediaStream/AppMediaStreamInterface/ConnectionMediaStream/RTCMediaStream.
+            // - iOS: does no additional wrapping; Swift creates the RTCMediaStream in onConnectMedia.
             // - Desktop: does no additional wrapping
             // Later, when the call is accepted, the wrapped media
             // is passed to connect_incoming_media, which does the following on different platforms:
@@ -1760,15 +1758,6 @@ where
 
         // Release the reference to the native PeerConnection.
         webrtc.peer_connection = None;
-
-        // Free the application connection object, which is in essence
-        // the PeerConnection object.  It is important to dispose of
-        // the app_connection before the connection_ptr.  The
-        // app_connection refers to the real PeerConnection object,
-        // whose observer is using the connection_ptr.  Once the
-        // PeerConnection is completely shutdown it is safe to free up
-        // the connection_ptr.
-        webrtc.app_connection = None;
 
         // dispose of the incoming media
         webrtc.incoming_media = None;
@@ -2282,19 +2271,17 @@ where
 }
 
 #[cfg(feature = "sim")]
-impl Connection<crate::sim::sim_platform::SimPlatform> {
-    pub fn peer_connection_rffi(
-        &self,
-    ) -> crate::webrtc::Arc<crate::webrtc::sim::peer_connection::RffiPeerConnection> {
+impl<T> Connection<T>
+where
+    T: Platform,
+{
+    /// Return the simulated PeerConnection. Clones share state with the original.
+    pub fn peer_connection_rffi(&self) -> crate::webrtc::sim::peer_connection::RffiPeerConnection {
         let webrtc = self.webrtc.lock().unwrap();
-        // This is safe because the webrtc.app_connection() is still alive when this is called.
+        let rffi = webrtc.peer_connection().unwrap().rffi().as_borrowed();
+        // This is safe because the PeerConnection is kept alive by the lock held above.
         // Plus, this is only used by unit tests.
-        unsafe {
-            crate::webrtc::Arc::from_borrowed(crate::webrtc::ptr::BorrowedRc::from_ptr(
-                webrtc.app_connection.as_ref().unwrap()
-                    as *const crate::webrtc::sim::peer_connection::RffiPeerConnection,
-            ))
-        }
+        unsafe { rffi.as_ref() }.unwrap().clone()
     }
 }
 

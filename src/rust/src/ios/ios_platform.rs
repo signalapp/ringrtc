@@ -7,6 +7,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    ffi::c_void,
     fmt,
     sync::Arc,
     time::Duration,
@@ -15,47 +16,30 @@ use std::{
 use anyhow::anyhow;
 
 use crate::{
-    common::{
-        ApplicationEvent, CallConfig, CallDirection, CallEndReason, CallId, CallMediaType,
-        DeviceId, Result,
-    },
+    common::{ApplicationEvent, CallDirection, CallEndReason, CallId, CallMediaType, Result},
     core::{
-        call::Call,
         call_summary::CallSummary,
-        connection::{Connection, ConnectionType},
+        connection::Connection,
         group_call::{self, Reaction},
         platform::{Platform, PlatformItem},
         signaling,
     },
-    ios::{
-        api::{
-            call_manager_interface::{
-                AppByteSlice, AppByteSliceArray, AppCallContext, AppConnectionInterface,
-                AppIceCandidateArray, AppInterface, AppObject, AppOptionalBool, AppOptionalUInt32,
-                AppRaisedHandsArray, AppReaction, AppReactionsArray, AppReceivedAudioLevel,
-                AppReceivedAudioLevelArray, AppRemoteDeviceState, AppRemoteDeviceStateArray,
-                AppUuidArray,
-            },
-            call_summary::rtc_callsummary_CallSummary,
+    ios::api::{
+        call_manager_interface::{
+            AppByteSlice, AppByteSliceArray, AppCallContext, AppIceCandidateArray, AppInterface,
+            AppObject, AppOptionalBool, AppOptionalUInt32, AppRaisedHandsArray, AppReaction,
+            AppReactionsArray, AppReceivedAudioLevel, AppReceivedAudioLevelArray,
+            AppRemoteDeviceState, AppRemoteDeviceStateArray, AppUuidArray,
         },
-        error::IosError,
-        ios_media_stream::IosMediaStream,
+        call_summary::rtc_callsummary_CallSummary,
     },
     lite::sfu::{self, DemuxId, PeekInfo, PeekResult, UserId},
     webrtc::{
-        self,
         media::{MediaStream, VideoTrack},
-        peer_connection::{AudioLevel, PeerConnection, ReceivedAudioLevel, RffiPeerConnection},
-        peer_connection_observer::{NetworkRoute, PeerConnectionObserver},
+        peer_connection::{AudioLevel, ReceivedAudioLevel},
+        peer_connection_observer::NetworkRoute,
     },
 };
-
-/// Concrete type for iOS AppIncomingMedia objects.
-impl PlatformItem for IosMediaStream {}
-
-/// Concrete type for iOS AppConnection objects.
-pub type IosConnection = Arc<AppConnectionInterface>;
-impl PlatformItem for IosConnection {}
 
 /// Concrete type for iOS AppCallContext objects.
 pub type IosCallContext = Arc<AppCallContext>;
@@ -153,96 +137,9 @@ impl IosCallData {
 impl PlatformItem for IosCallData {}
 
 impl Platform for IosPlatform {
-    type AppIncomingMedia = IosMediaStream;
+    type AppIncomingMedia = MediaStream;
     type AppRemotePeer = IosCallData;
-    type AppConnection = IosConnection;
     type AppCallContext = IosCallContext;
-
-    fn create_connection(
-        &mut self,
-        call: &Call<Self>,
-        remote_device_id: DeviceId,
-        connection_type: ConnectionType,
-        signaling_version: signaling::Version,
-        call_config: CallConfig,
-        audio_levels_interval: Option<Duration>,
-    ) -> Result<Connection<Self>> {
-        info!(
-            "create_connection(): call_id: {} remote_device_id: {}, signaling_version: {:?}, call_config: {:?}, audio_levels_interval: {:?}",
-            call.call_id(),
-            remote_device_id,
-            signaling_version,
-            call_config,
-            audio_levels_interval,
-        );
-
-        let audio_jitter_buffer_max_packets = call_config.audio_jitter_buffer_config.max_packets;
-        let audio_jitter_buffer_max_target_delay_ms =
-            call_config.audio_jitter_buffer_config.max_target_delay_ms;
-
-        let connection = Connection::new(
-            call.clone(),
-            remote_device_id,
-            connection_type,
-            call_config,
-            audio_levels_interval,
-            None, // The app adds sinks to VideoTracks.
-        )?;
-
-        let connection_ptr = connection.get_connection_ptr()?;
-
-        // Get the observer because we will need it when creating the
-        // PeerConnection in Swift.
-        let pc_observer = PeerConnectionObserver::new(
-            connection_ptr,
-            false, /* enable_frame_encryption */
-            false, /* enable_video_frame_event */
-            false, /* enable_video_frame_content */
-        )?;
-
-        let app_connection_interface = (self.app_interface.onCreateConnectionInterface)(
-            self.app_interface.object,
-            // This takes an owned pointer.
-            pc_observer.into_rffi().into_owned().as_ptr() as *mut std::ffi::c_void,
-            remote_device_id,
-            call.call_context()?.object,
-            audio_jitter_buffer_max_packets,
-            audio_jitter_buffer_max_target_delay_ms,
-        );
-
-        if app_connection_interface.object.is_null() || app_connection_interface.pc.is_null() {
-            return Err(IosError::CreateAppPeerConnection.into());
-        }
-
-        debug!("app_connection_interface: {}", app_connection_interface);
-
-        // Finish up the connection creation...
-
-        // Retrieve the underlying PeerConnection object from the
-        // application owned RTCPeerConnection object.
-        let rffi_peer_connection = unsafe {
-            webrtc::Arc::from_borrowed(webrtc::ptr::BorrowedRc::from_ptr(
-                app_connection_interface.pc as *const RffiPeerConnection,
-            ))
-        };
-        if rffi_peer_connection.is_null() {
-            return Err(IosError::ExtractNativePeerConnection.into());
-        }
-
-        // Note: We have to make sure the PeerConnectionFactory outlives this PC because we're not getting
-        // any help from the type system when passing in a None for the PeerConnectionFactory here.
-        let peer_connection = PeerConnection::new(rffi_peer_connection, None, None);
-
-        connection.set_peer_connection(peer_connection)?;
-
-        debug!("connection: {:?}", connection);
-
-        connection.set_app_connection(Arc::new(app_connection_interface))?;
-
-        debug!("Done with create_connection!");
-
-        Ok(connection)
-    }
 
     fn on_start_call(
         &self,
@@ -624,26 +521,14 @@ impl Platform for IosPlatform {
 
     fn create_incoming_media(
         &self,
-        connection: &Connection<Self>,
+        _connection: &Connection<Self>,
         incoming_media: MediaStream,
     ) -> Result<Self::AppIncomingMedia> {
         info!("create_incoming_media():");
 
-        let app_connection_interface = connection.app_connection()?;
-
-        // Create application level "AppMediaStreamInterface" object from here, which is created by
-        // the Swift side.
-        let app_media_stream_interface = (self.app_interface.onCreateMediaStreamInterface)(
-            self.app_interface.object,
-            app_connection_interface.object,
-        );
-
-        if app_media_stream_interface.object.is_null() {
-            return Err(IosError::CreateAppMediaStream.into());
-        }
-
-        // Pass this object and give ownership to a new IOSMediaStream object.
-        IosMediaStream::new(app_media_stream_interface, incoming_media)
+        // We don't store the application specific media wrapper on iOS. When necessary,
+        // the Objective-C code reconstructs the RTCMediaStream wrapper on the fly.
+        Ok(incoming_media)
     }
 
     fn connect_incoming_media(
@@ -658,14 +543,13 @@ impl Platform for IosPlatform {
             .get_call_object()
             .ok_or_else(|| anyhow!("No call object available"))?;
 
-        let ios_media_stream = incoming_media as &IosMediaStream;
-        let app_media_stream = ios_media_stream.get_ref();
+        let app_media_stream = incoming_media.rffi().as_borrowed();
 
         (self.app_interface.onConnectMedia)(
             self.app_interface.object,
             call_object.ptr,
             app_call_context.object,
-            app_media_stream.as_ptr(),
+            app_media_stream.as_ptr() as *mut c_void,
         );
 
         Ok(())

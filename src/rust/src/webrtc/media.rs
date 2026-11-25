@@ -12,7 +12,11 @@ use crate::webrtc::ffi::media;
 pub use crate::webrtc::peer_connection_factory::RffiPeerConnectionFactoryOwner;
 #[cfg(feature = "sim")]
 use crate::webrtc::sim::media;
-use crate::{core::assets::AssetRegistry, lite::sfu::DemuxId, webrtc};
+use crate::{
+    core::{assets::AssetRegistry, platform::PlatformItem},
+    lite::sfu::DemuxId,
+    webrtc,
+};
 
 /// Rust wrapper around WebRTC C++ MediaStream object.
 #[derive(Clone, Debug)]
@@ -20,6 +24,8 @@ pub struct MediaStream {
     /// Pointer to C++ webrtc::MediaStreamInterface object.
     rffi: webrtc::Arc<RffiMediaStream>,
 }
+
+impl PlatformItem for MediaStream {}
 
 impl MediaStream {
     // TODO: Figure out a way to pass in a PeerConnection as an owner.

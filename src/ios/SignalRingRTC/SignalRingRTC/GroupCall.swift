@@ -462,10 +462,10 @@ public class GroupCall {
             case .groupId(let groupId):
                 let groupIdSlice = allocatedAppByteSliceFromData(maybe_data: groupId)
                 defer { groupIdSlice.bytes?.deallocate() }
-                // Note: getOwnedNativeAudioTrack/getOwnedNativeVideoTrack/getOwnedNativeFactory
+                // Note: getOwnedNativeAudioTrack/getOwnedNativeVideoTrack
                 // return owned RCs the first time they are called, and null after that.
                 // TODO: Consider renaming getOwnedNativeX to takeNative.
-                clientId = ringrtcCreateGroupCallClient(self.ringRtcCallManager, groupIdSlice, sfuUrlSlice, hkdfExtraInfoSlice, audioLevelsIntervalMillis, self.dredDuration, appOptionalSvcConfig, self.factory.getOwnedNativeFactory(), audioTrack.getOwnedNativeTrack(), videoTrack.getOwnedNativeTrack())
+                clientId = ringrtcCreateGroupCallClient(self.ringRtcCallManager, groupIdSlice, sfuUrlSlice, hkdfExtraInfoSlice, audioLevelsIntervalMillis, self.dredDuration, appOptionalSvcConfig, audioTrack.getOwnedNativeTrack(), videoTrack.getOwnedNativeTrack())
 
             case .callLink(let authCredentialPresentation, let rootKey, let adminPasskey):
                 let authCredentialPresentationSlice = allocatedAppByteSliceFromArray(maybe_bytes: authCredentialPresentation)
@@ -481,7 +481,7 @@ public class GroupCall {
                 // Note: getOwnedNativeAudioTrack/getOwnedNativeVideoTrack/getOwnedNativeFactory
                 // return owned RCs the first time they are called, and null after that.
                 // TODO: Consider renaming getOwnedNativeX to takeNative.
-                clientId = ringrtcCreateCallLinkCallClient(self.ringRtcCallManager, sfuUrlSlice, endorsementPublicKeySlice, authCredentialPresentationSlice, rootKeySlice, adminPasskeySlice, hkdfExtraInfoSlice, audioLevelsIntervalMillis, self.dredDuration, appOptionalSvcConfig, self.factory.getOwnedNativeFactory(), audioTrack.getOwnedNativeTrack(), videoTrack.getOwnedNativeTrack())
+                clientId = ringrtcCreateCallLinkCallClient(self.ringRtcCallManager, sfuUrlSlice, endorsementPublicKeySlice, authCredentialPresentationSlice, rootKeySlice, adminPasskeySlice, hkdfExtraInfoSlice, audioLevelsIntervalMillis, self.dredDuration, appOptionalSvcConfig, audioTrack.getOwnedNativeTrack(), videoTrack.getOwnedNativeTrack())
             }
             if clientId != GroupCall.invalidClientId {
                 // Add this instance to the shared dictionary.

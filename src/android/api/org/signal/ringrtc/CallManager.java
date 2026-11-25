@@ -58,7 +58,7 @@ import java.util.UUID;
 public class CallManager {
   private static final String  TAG = CallManager.class.getSimpleName();
 
-  private static       boolean isInitialized;
+  private static                              boolean isInitialized;
 
   private long                                nativeCallManager;
 
@@ -79,8 +79,14 @@ public class CallManager {
   @NonNull
   private Requests<HttpResult<Boolean>>       emptyRequests;
 
-  @Nullable
+  @NonNull
+  private PeerConnectionFactory               directFactory;
+
+  @NonNull
   private PeerConnectionFactory               groupFactory;
+
+  @NonNull
+  private VideoConfig                         videoConfig;
 
   @NonNull
   private static String                       fieldTrials;
@@ -221,7 +227,7 @@ public class CallManager {
     return finalConfig;
   }
 
-  class PeerConnectionFactoryOptions extends PeerConnectionFactory.Options {
+  static class PeerConnectionFactoryOptions extends PeerConnectionFactory.Options {
     public PeerConnectionFactoryOptions() {
       // Give the (native default) behavior of filtering out loopback addresses.
       this.networkIgnoreMask = PeerConnectionFactory.Options.ADAPTER_TYPE_LOOPBACK;
@@ -232,9 +238,9 @@ public class CallManager {
   ///
   /// If `eglBase` is present, hardware codecs will be used unless they are known to be broken
   /// in some way. Otherwise, we'll fall back to software codecs.
-  private PeerConnectionFactory createPeerConnectionFactory(@Nullable EglBase     eglBase,
-                                                            @NonNull  AudioConfig audioConfig,
-                                                            @NonNull  VideoConfig videoConfig) {
+  private static PeerConnectionFactory createPeerConnectionFactory(@Nullable EglBase     eglBase,
+                                                                   @NonNull  AudioConfig audioConfig,
+                                                                   @NonNull  VideoConfig videoConfig) {
     VideoEncoderFactory encoderFactory;
     if (eglBase == null || isHardwareEncodeBlocked()) {
       encoderFactory = new SoftwareVideoEncoderFactory();
@@ -311,7 +317,7 @@ public class CallManager {
     }
   }
 
-  CallManager(@NonNull Observer observer) {
+  CallManager(@NonNull Observer observer, @NonNull PeerConnectionFactory directFactory, @NonNull PeerConnectionFactory groupFactory, @NonNull VideoConfig videoConfig) {
     Log.i(TAG, "CallManager():");
 
     this.observer            = observer;
@@ -320,25 +326,68 @@ public class CallManager {
     this.peekRequests        = new Requests<>();
     this.callLinkRequests    = new Requests<>();
     this.emptyRequests       = new Requests<>();
+    this.directFactory       = directFactory;
+    this.groupFactory        = groupFactory;
+    this.videoConfig         = videoConfig;
   }
 
+  /**
+   *
+   * Creates a new instance of {@link CallManager}.
+   *
+   * {@link #initialize} must have been called first.
+   *
+   * The caller owns the result and must call {@link #close} to release it and
+   * the two factories. If provided, the {@link EglBase} must outlive
+   * the returned {@link CallManager} instance.
+   *
+   * @param observer     the observer that the call manager will use for callback notifications
+   * @param eglBase      if provided, the EGL context used to detect hardware VP9 support and
+   *                     to back hardware video codecs for direct calls; group calls are
+   *                     always built without one
+   * @param audioConfig  the audio configuration to use for the lifetime of this CallManager
+   * @param videoConfig  the video configuration to use; hardware VP9 is additionally gated on
+   *                     what {@code eglBase} reports the device supports
+   *
+   * @throws IllegalStateException if {@link #initialize} has not been called
+   * @throws CallException for native code failures
+   *
+   */
   @Nullable
-  public static CallManager createCallManager(@NonNull Observer observer)
+  public static CallManager createCallManager(@NonNull  Observer observer,
+                                              @Nullable EglBase eglBase,
+                                              @NonNull  AudioConfig audioConfig,
+                                              @NonNull  VideoConfig videoConfig)
     throws CallException
   {
     Log.i(TAG, "createCallManager():");
     checkInitializeHasBeenCalled();
 
-    CallManager callManager = new CallManager(observer);
+    VideoConfig baseVideoConfig = computeFinalFromAppVideoConfig(eglBase, videoConfig);
+    PeerConnectionFactory directFactory = createPeerConnectionFactory(eglBase, audioConfig, baseVideoConfig);
+    PeerConnectionFactory groupFactory = createPeerConnectionFactory(null, audioConfig, new VideoConfig());
+    CallManager callManager = new CallManager(observer, directFactory, groupFactory, baseVideoConfig);
 
-    long nativeCallManager = ringrtcCreateCallManager(callManager);
-    if (nativeCallManager != 0) {
-      callManager.nativeCallManager = nativeCallManager;
-      return callManager;
-    } else {
-      Log.w(TAG, "Unable to create Call Manager");
+    long nativeCallManager;
+
+    try {
+      nativeCallManager = ringrtcCreateCallManager(callManager, directFactory.getNativePeerConnectionFactory(), groupFactory.getNativePeerConnectionFactory());
+    } catch (CallException e) {
+      directFactory.dispose();
+      groupFactory.dispose();
+      throw e;
+    }
+
+    if (nativeCallManager == 0) {
+      Log.w(TAG, "Unable to create CallManager");
+      directFactory.dispose();
+      groupFactory.dispose();
       return null;
     }
+
+    callManager.nativeCallManager = nativeCallManager;
+
+    return callManager;
   }
 
   /**
@@ -358,12 +407,12 @@ public class CallManager {
       Log.w(TAG, "Closing CallManager but groupCallByClientId still has objects");
     }
 
-    if (this.groupFactory != null) {
-      this.groupFactory.dispose();
-    }
-
     ringrtcClose(nativeCallManager);
     nativeCallManager = 0;
+
+    // all group calls must be ended before calling close()
+    this.groupFactory.dispose();
+    this.directFactory.dispose();
   }
 
   /**
@@ -454,10 +503,6 @@ public class CallManager {
    * - isScreenshare == false
    *
    * @param callId                 callId for the call
-   * @param context                Call service context
-   * @param eglBase                eglBase to use for this Call
-   * @param audioConfig            the audio configuration to use
-   * @param videoConfig            controls the use of hardware or software for codecs
    * @param localSink              local video sink to use for this Call
    * @param remoteSink             remote video sink to use for this Call
    * @param camera                 camera control to use for this Call
@@ -465,6 +510,10 @@ public class CallManager {
    * @param hideIp                 if true hide caller's IP by using a TURN server
    * @param dataMode               desired data mode to start the session with
    * @param audioLevelsIntervalMs  if greater than 0, enable audio levels with this interval (in milliseconds)
+   * @param enableVp9Encode        if true, enable VP9 encoding (only possible if VP9 encoding was enabled at CallManager creation time)
+   * @param enableVp9Decode        if true, enable VP9 decoding (only possible if VP9 decoding was enabled at CallManager creation time)
+   * @param enableH265Encode        if true, enable H265 encoding (only possible if H265 encoding was enabled at CallManager creation time)
+   * @param enableH265Decode        if true, enable H265 decoding (only possible if H265 decoding was enabled at CallManager creation time)
    * @param dredDuration           if provided, client will encode DRED PLC for the period specified
    * @param enableCamera           if true, enable the local camera video track when created
    * @param statsIntervalSecs      if provided, changes the stats log interval
@@ -473,10 +522,6 @@ public class CallManager {
    *
    */
   public void proceed(@NonNull  CallId                         callId,
-                      @NonNull  Context                        context,
-                      @NonNull  EglBase                        eglBase,
-                      @NonNull  AudioConfig                    audioConfig,
-                      @NonNull  VideoConfig                    videoConfig,
                       @NonNull  VideoSink                      localSink,
                       @NonNull  VideoSink                      remoteSink,
                       @NonNull  CameraControl                  camera,
@@ -484,6 +529,10 @@ public class CallManager {
                                 boolean                        hideIp,
                                 DataMode                       dataMode,
                       @Nullable Integer                        audioLevelsIntervalMs,
+                                boolean                        enableVp9Encode,
+                                boolean                        enableVp9Decode,
+                                boolean                        enableH265Encode,
+                                boolean                        enableH265Decode,
                       @Nullable Byte                           dredDuration,
                                 boolean                        enableCamera,
                       @Nullable Integer                        statsIntervalSecs)
@@ -498,32 +547,37 @@ public class CallManager {
       }
     }
 
-    VideoConfig finalVideoConfig = computeFinalFromAppVideoConfig(eglBase, videoConfig);
-    PeerConnectionFactory factory = this.createPeerConnectionFactory(eglBase, audioConfig, finalVideoConfig);
+    int audioLevelsIntervalMillis = audioLevelsIntervalMs == null ? 0 : audioLevelsIntervalMs;
+    byte dredDurationByte = dredDuration == null ? 0 : dredDuration;
+    CallConfig callConfig = new CallConfig(dataMode.ordinal(), dredDurationByte,
+            enableVp9Encode && videoConfig.isVp9EncodeEnabled(),
+            enableVp9Decode && videoConfig.isVp9DecodeEnabled(),
+            enableH265Encode && videoConfig.enableHardwareH265Encode,
+            enableH265Decode && videoConfig.enableHardwareH265Decode,
+            statsIntervalSecs);
 
-    CallContext callContext = new CallContext(callId,
-                                              context,
-                                              factory,
-                                              localSink,
-                                              remoteSink,
-                                              camera,
-                                              iceServers,
-                                              hideIp);
+    CallContext callContext = new CallContext(callId, directFactory, localSink, remoteSink, camera);
+    try {
+      callContext.setVideoEnabled(enableCamera);
 
-    callContext.setVideoEnabled(enableCamera);
+      // The video track is absent when the camera has no capturer.
+      long nativeVideoTrack = callContext.videoTrack != null
+          ? callContext.videoTrack.getNativeVideoTrack()
+          : 0;
 
-    int audioLevelsIntervalMillis = audioLevelsIntervalMs == null ? 0 : audioLevelsIntervalMs.intValue();
-    byte dredDurationByte = dredDuration == null ? 0 : dredDuration.byteValue();
-    boolean enableVp9Encode = finalVideoConfig.enableHardwareVp9Encode || finalVideoConfig.enableSoftwareVp9Encode;
-    boolean enableVp9Decode = finalVideoConfig.enableHardwareVp9Decode || finalVideoConfig.enableSoftwareVp9Decode;
-    boolean enableH265Encode = finalVideoConfig.enableHardwareH265Encode;
-    boolean enableH265Decode = finalVideoConfig.enableHardwareH265Decode;
-    CallConfig callConfig = new CallConfig(dataMode.ordinal(), dredDurationByte, enableVp9Encode, enableVp9Decode, enableH265Encode, enableH265Decode, statsIntervalSecs);
-    ringrtcProceed(nativeCallManager,
-                   callId.longValue(),
-                   callContext,
-                   callConfig,
-                   audioLevelsIntervalMillis);
+      ringrtcProceed(nativeCallManager,
+                     callId.longValue(),
+                     callContext,
+                     callConfig,
+                     audioLevelsIntervalMillis,
+                     hideIp,
+                     iceServers,
+                     callContext.audioTrack.getNativeAudioTrack(),
+                     nativeVideoTrack);
+    } catch (CallException e) {
+      callContext.dispose();
+      throw e;
+    }
   }
 
   /**
@@ -875,8 +929,8 @@ public class CallManager {
   {
     checkCallManagerExists();
 
-    Connection connection = ringrtcGetActiveConnection(nativeCallManager);
-    connection.setAudioEnabled(enable);
+    CallContext callContext = ringrtcGetActiveCallContext(nativeCallManager);
+    callContext.setAudioEnabled(enable);
 
     ringrtcSetAudioEnable(nativeCallManager, enable);
   }
@@ -1346,7 +1400,6 @@ public class CallManager {
    * @param hkdfExtraInfo          additional entropy to use for the connection with the SFU (it's okay if this is empty)
    * @param audioLevelsIntervalMs  if provided, the observer will receive audio level callbacks at this interval
    * @param dredDuration           if provided, client will encode DRED PLC for the period specified
-   * @param audioConfig            the audio configuration to use
    * @param svcConfig              if provided, the SVC configuration to use
    * @param observer               the observer that the group call object will use for callback notifications
    *
@@ -1357,20 +1410,10 @@ public class CallManager {
                                    @NonNull  byte[]             hkdfExtraInfo,
                                    @Nullable Integer            audioLevelsIntervalMs,
                                    @Nullable Byte               dredDuration,
-                                   @NonNull  AudioConfig        audioConfig,
                                    @Nullable SvcConfig          svcConfig,
                                    @NonNull  GroupCall.Observer observer)
   {
     checkCallManagerExists();
-
-    if (this.groupFactory == null) {
-      // The first GroupCall object will create a factory that will be re-used.
-      this.groupFactory = this.createPeerConnectionFactory(null, audioConfig, new VideoConfig());
-      if (this.groupFactory == null) {
-        Log.e(TAG, "createPeerConnectionFactory failed");
-        return null;
-      }
-    }
 
     GroupCall groupCall = GroupCall.create(nativeCallManager, groupId, sfuUrl, hkdfExtraInfo, audioLevelsIntervalMs, dredDuration, svcConfig, this.groupFactory, observer);
 
@@ -1400,7 +1443,6 @@ public class CallManager {
    * @param hkdfExtraInfo              additional entropy to use for the connection with the SFU (it's okay if this is empty)
    * @param audioLevelsIntervalMs      if provided, the observer will receive audio level callbacks at this interval
    * @param dredDuration               if provided, client will encode DRED PLC for the period specified
-   * @param audioConfig                the audio configuration to use
    * @param svcConfig                  if provided, the SVC configuration to use
    * @param observer                   the observer that the group call object will use for callback notifications
    *
@@ -1416,20 +1458,10 @@ public class CallManager {
                                       @NonNull  byte[]                hkdfExtraInfo,
                                       @Nullable Integer               audioLevelsIntervalMs,
                                       @Nullable Byte                  dredDuration,
-                                      @NonNull  AudioConfig           audioConfig,
                                       @Nullable SvcConfig             svcConfig,
                                       @NonNull  GroupCall.Observer    observer)
   {
     checkCallManagerExists();
-
-    if (this.groupFactory == null) {
-      // The first GroupCall object will create a factory that will be re-used.
-      this.groupFactory = this.createPeerConnectionFactory(null, audioConfig, new VideoConfig());
-      if (this.groupFactory == null) {
-        Log.e(TAG, "createPeerConnectionFactory failed");
-        return null;
-      }
-    }
 
     GroupCall groupCall = GroupCall.create(nativeCallManager, sfuUrl, endorsementPublicKey, authCredentialPresentation, linkRootKey, adminPasskey, hkdfExtraInfo, audioLevelsIntervalMs, dredDuration, svcConfig, this.groupFactory, observer);
 
@@ -1446,82 +1478,6 @@ public class CallManager {
    * Below are only called by the native CM
    *
    */
-
-  /**
-   *
-   * Envoked by native CallManager to create a Connection object.
-   *
-   */
-  @CalledByNative
-  @Nullable
-  private Connection createConnection(long        nativeConnectionBorrowed,
-                                      long        nativeCallId,
-                                      int         remoteDeviceId,
-                                      CallContext callContext,
-                                      int         audioJitterBufferMaxPackets,
-                                      int         audioJitterBufferMaxTargetDelayMs) {
-
-    CallId callId = new CallId(nativeCallId);
-
-    Log.i(TAG, "createConnection(): connectionId: " + callId.format(remoteDeviceId));
-
-    MediaConstraints                constraints   = new MediaConstraints();
-    PeerConnection.RTCConfiguration configuration = new PeerConnection.RTCConfiguration(callContext.iceServers);
-
-    configuration.sdpSemantics  = PeerConnection.SdpSemantics.UNIFIED_PLAN;
-    configuration.bundlePolicy  = PeerConnection.BundlePolicy.MAXBUNDLE;
-    configuration.rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE;
-    configuration.tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.DISABLED;
-    configuration.continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY;
-
-    if (callContext.hideIp) {
-      configuration.iceTransportsType = PeerConnection.IceTransportsType.RELAY;
-    }
-
-    configuration.audioJitterBufferMaxPackets       = audioJitterBufferMaxPackets;
-    configuration.audioJitterBufferMaxTargetDelayMs = audioJitterBufferMaxTargetDelayMs;
-
-    PeerConnectionFactory factory       = callContext.factory;
-    CameraControl         cameraControl = callContext.cameraControl;
-    try {
-      long nativePeerConnection = ringrtcCreatePeerConnection(factory.getNativeOwnedFactoryAndThreads(),
-                                                              nativeConnectionBorrowed,
-                                                              configuration,
-                                                              constraints);
-      if (nativePeerConnection == 0) {
-        Log.w(TAG, "Unable to create native PeerConnection.");
-        return null;
-      }
-
-      Connection connection = new Connection(new Connection.NativeFactory(nativePeerConnection,
-                                                                          callId,
-                                                                          remoteDeviceId));
-
-      connection.setAudioPlayout(false);
-      connection.setAudioRecording(false);
-
-      MediaConstraints audioConstraints = new MediaConstraints();
-
-      AudioSource audioSource = factory.createAudioSource(audioConstraints);
-      // Note: This must stay "audio1" to stay in sync with V4 signaling.
-      AudioTrack  audioTrack  = factory.createAudioTrack("audio1", audioSource);
-      audioTrack.setEnabled(false);
-
-      connection.addTrack(audioTrack, Collections.singletonList("s"));
-      if (callContext.videoTrack != null) {
-        connection.addTrack(callContext.videoTrack, Collections.singletonList("s"));
-      }
-
-      connection.setAudioSource(audioSource,
-                                audioTrack);
-
-      return connection;
-
-    } catch  (CallException e) {
-      Log.w(TAG, "Unable to create Peer Connection with native call", e);
-      return null;
-    }
-  }
 
   /**
    *
@@ -1578,12 +1534,6 @@ public class CallManager {
   {
     Log.i(TAG, "onCloseMedia():");
     callContext.setVideoEnabled(false);
-  }
-
-  @CalledByNative
-  private void closeConnection(Connection connection) {
-    Log.i(TAG, "closeConnection(): " + connection);
-    connection.shutdown();
   }
 
   @CalledByNative
@@ -1995,36 +1945,27 @@ public class CallManager {
     @NonNull  private final String TAG = CallManager.CallContext.class.getSimpleName();
     /** CallId */
     @NonNull  public final  CallId                         callId;
-    /** Connection factory */
-    @NonNull  public final  PeerConnectionFactory          factory;
     /** Remote camera surface renderer */
     @NonNull  public final  VideoSink                      remoteSink;
     /** Camera controller */
     @NonNull  public final  CameraControl                  cameraControl;
-    /** ICE server list */
-    @NonNull  public final  List<PeerConnection.IceServer> iceServers;
-    /** If true, use TURN servers */
-              public final  boolean                        hideIp;
     @Nullable public final  VideoSource                    videoSource;
     @Nullable public final  VideoTrack                     videoTrack;
+    @NonNull  public final  AudioSource                    audioSource;
+    @NonNull  public final  AudioTrack                     audioTrack;
+              private       boolean                        disposed;
 
     public CallContext(@NonNull CallId                         callId,
-                       @NonNull Context                        context,
                        @NonNull PeerConnectionFactory          factory,
                        @NonNull VideoSink                      localSink,
                        @NonNull VideoSink                      remoteSink,
-                       @NonNull CameraControl                  camera,
-                       @NonNull List<PeerConnection.IceServer> iceServers,
-                                boolean                        hideIp) {
+                       @NonNull CameraControl                  camera) {
 
       Log.i(TAG, "ctor(): " + callId);
 
       this.callId        = callId;
-      this.factory       = factory;
       this.remoteSink    = remoteSink;
       this.cameraControl = camera;
-      this.iceServers    = iceServers;
-      this.hideIp        = hideIp;
 
       // Create a video track that will be shared across all
       // connection objects.  It must be disposed manually.
@@ -2042,6 +1983,15 @@ public class CallManager {
         this.videoTrack  = null;
       }
 
+      this.audioSource = factory.createAudioSource(new MediaConstraints());
+      // Note: This must stay "audio1" to stay in sync with V4 signaling.
+      this.audioTrack = factory.createAudioTrack("audio1", this.audioSource);
+      this.audioTrack.setEnabled(false);
+    }
+
+    void setAudioEnabled(boolean enable) {
+      Log.i(TAG, "setAudioEnabled(): " + callId);
+      audioTrack.setEnabled(enable);
     }
 
     void setVideoEnabled(boolean enable) {
@@ -2067,6 +2017,12 @@ public class CallManager {
     }
 
     void dispose() {
+      if (disposed) {
+        return;
+      }
+
+      disposed = true;
+
       Log.i(TAG, "dispose(): " + callId);
 
       if (cameraControl != null) {
@@ -2081,7 +2037,8 @@ public class CallManager {
         videoTrack.dispose();
       }
 
-      factory.dispose();
+      audioTrack.dispose();
+      audioSource.dispose();
     }
   }
 
@@ -2608,7 +2565,9 @@ public class CallManager {
     throws CallException;
 
   private static native
-    long ringrtcCreateCallManager(CallManager callManager)
+    long ringrtcCreateCallManager(CallManager callManager,
+                                  long        directCallPeerConnectionFactory,
+                                  long        groupCallPeerConnectionFactory)
     throws CallException;
 
   private native
@@ -2620,22 +2579,19 @@ public class CallManager {
     throws CallException;
 
   private native
-    long ringrtcCreatePeerConnection(long                            nativePeerConnectionFactory,
-                                     long                            nativeConnection,
-                                     PeerConnection.RTCConfiguration rtcConfig,
-                                     MediaConstraints                constraints)
-    throws CallException;
-
-  private native
     void ringrtcCall(long nativeCallManager, Remote remote, int callMediaType, int localDeviceId)
     throws CallException;
 
   private native
-    void ringrtcProceed(long        nativeCallManager,
-                        long        callId,
-                        CallContext callContext,
-                        CallConfig  callConfig,
-                        int         audioLevelsIntervalMillis)
+    void ringrtcProceed(long                           nativeCallManager,
+                        long                           callId,
+                        CallContext                    callContext,
+                        CallConfig                     callConfig,
+                        int                            audioLevelsIntervalMillis,
+                        boolean                        hideIp,
+                        List<PeerConnection.IceServer> iceServers,
+                        long                           audioTrack,
+                        long                           videoTrack)
     throws CallException;
 
   private native
@@ -2724,10 +2680,6 @@ public class CallManager {
 
   private native
     void ringrtcAcceptCall(long nativeCallManager, long callId)
-    throws CallException;
-
-  private native
-    Connection ringrtcGetActiveConnection(long nativeCallManager)
     throws CallException;
 
   private native

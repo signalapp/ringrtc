@@ -77,6 +77,9 @@ fn start_inbound_call() -> TestContext {
         format!("CONTEXT-{}", context.prng.generate::<u16>()),
         CallConfig::default().with_data_mode(DataMode::Normal),
         None,
+        context.local_media(),
+        context.ice_config(),
+        None,
     );
 
     cm.synchronize().expect(error_line!());
@@ -153,8 +156,7 @@ fn connect_inbound_call() -> TestContext {
     assert_eq!(context.ended_count(), 0);
     assert!(
         !active_connection
-            .app_connection()
-            .unwrap()
+            .peer_connection_rffi()
             .outgoing_audio_enabled(),
     );
 
@@ -195,8 +197,7 @@ fn connect_and_accept_inbound_call() -> TestContext {
     assert_eq!(context.ended_count(), 0);
     assert!(
         active_connection
-            .app_connection()
-            .unwrap()
+            .peer_connection_rffi()
             .outgoing_audio_enabled()
     );
     assert!(cm.busy());
@@ -478,10 +479,7 @@ fn update_data_mode_default() {
 
     assert_eq!(
         Some(2_000_000),
-        active_connection
-            .app_connection()
-            .unwrap()
-            .max_bitrate_bps()
+        active_connection.peer_connection_rffi().max_bitrate_bps()
     );
 
     active_connection
@@ -493,18 +491,14 @@ fn update_data_mode_default() {
 
     assert_eq!(
         Some(2_000_000),
-        active_connection
-            .app_connection()
-            .unwrap()
-            .max_bitrate_bps()
+        active_connection.peer_connection_rffi().max_bitrate_bps()
     );
 
     // It's not sent because that's what it starts as.
     assert_eq!(
         None,
         active_connection
-            .app_connection()
-            .unwrap()
+            .peer_connection_rffi()
             .last_sent_max_bitrate_bps()
     )
 }
@@ -526,17 +520,13 @@ fn update_data_mode_low() {
 
     assert_eq!(
         Some(300_000),
-        active_connection
-            .app_connection()
-            .unwrap()
-            .max_bitrate_bps()
+        active_connection.peer_connection_rffi().max_bitrate_bps()
     );
 
     assert_eq!(
         Some(300_000),
         active_connection
-            .app_connection()
-            .unwrap()
+            .peer_connection_rffi()
             .last_sent_max_bitrate_bps()
     )
 }
@@ -563,17 +553,13 @@ fn update_data_mode_when_relayed() {
 
     assert_eq!(
         Some(1_000_000),
-        active_connection
-            .app_connection()
-            .unwrap()
-            .max_bitrate_bps()
+        active_connection.peer_connection_rffi().max_bitrate_bps()
     );
 
     assert_eq!(
         None,
         active_connection
-            .app_connection()
-            .unwrap()
+            .peer_connection_rffi()
             .last_sent_max_bitrate_bps()
     );
 
@@ -585,17 +571,13 @@ fn update_data_mode_when_relayed() {
 
     assert_eq!(
         Some(300_000),
-        active_connection
-            .app_connection()
-            .unwrap()
-            .max_bitrate_bps()
+        active_connection.peer_connection_rffi().max_bitrate_bps()
     );
 
     assert_eq!(
         Some(300_000),
         active_connection
-            .app_connection()
-            .unwrap()
+            .peer_connection_rffi()
             .last_sent_max_bitrate_bps()
     );
 
@@ -607,10 +589,7 @@ fn update_data_mode_when_relayed() {
 
     assert_eq!(
         Some(1_000_000),
-        active_connection
-            .app_connection()
-            .unwrap()
-            .max_bitrate_bps()
+        active_connection.peer_connection_rffi().max_bitrate_bps()
     );
 
     // Even though we limit what we *send* when using TURN, we don't
@@ -618,8 +597,7 @@ fn update_data_mode_when_relayed() {
     assert_eq!(
         Some(2_000_000),
         active_connection
-            .app_connection()
-            .unwrap()
+            .peer_connection_rffi()
             .last_sent_max_bitrate_bps()
     );
 
@@ -637,17 +615,13 @@ fn update_data_mode_when_relayed() {
 
     assert_eq!(
         Some(2_000_000),
-        active_connection
-            .app_connection()
-            .unwrap()
-            .max_bitrate_bps()
+        active_connection.peer_connection_rffi().max_bitrate_bps()
     );
 
     assert_eq!(
         Some(2_000_000),
         active_connection
-            .app_connection()
-            .unwrap()
+            .peer_connection_rffi()
             .last_sent_max_bitrate_bps()
     );
 }
@@ -685,6 +659,9 @@ fn start_inbound_call_with_fault() {
         active_call.call_id(),
         format!("CONTEXT-{}", context.prng.generate::<u16>()),
         CallConfig::default().with_data_mode(DataMode::Normal),
+        None,
+        context.local_media(),
+        context.ice_config(),
         None,
     );
 
@@ -736,6 +713,9 @@ fn answer_send_failure() {
         active_call.call_id(),
         format!("CONTEXT-{}", context.prng.generate::<u16>()),
         CallConfig::default().with_data_mode(DataMode::Normal),
+        None,
+        context.local_media(),
+        context.ice_config(),
         None,
     );
 
@@ -1208,6 +1188,9 @@ fn offer_after_ice() {
         format!("CONTEXT-{}", context.prng.generate::<u16>()),
         CallConfig::default().with_data_mode(DataMode::Normal),
         None,
+        context.local_media(),
+        context.ice_config(),
+        None,
     );
 
     cm.synchronize().expect(error_line!());
@@ -1277,6 +1260,9 @@ fn offer_after_unrelated_ice() {
         format!("CONTEXT-{}", context.prng.generate::<u16>()),
         CallConfig::default().with_data_mode(DataMode::Normal),
         None,
+        context.local_media(),
+        context.ice_config(),
+        None,
     );
 
     cm.synchronize().expect(error_line!());
@@ -1331,6 +1317,9 @@ fn offer_after_hangup() {
         format!("CONTEXT-{}", context.prng.generate::<u16>()),
         CallConfig::default().with_data_mode(DataMode::Normal),
         None,
+        context.local_media(),
+        context.ice_config(),
+        None,
     );
 
     cm.synchronize().expect(error_line!());
@@ -1373,6 +1362,9 @@ fn offer_after_unrelated_hangup() {
         call_id,
         format!("CONTEXT-{}", context.prng.generate::<u16>()),
         CallConfig::default().with_data_mode(DataMode::Normal),
+        None,
+        context.local_media(),
+        context.ice_config(),
         None,
     );
 
@@ -1421,6 +1413,9 @@ fn offer_after_ice_and_hangup() {
         format!("CONTEXT-{}", context.prng.generate::<u16>()),
         CallConfig::default().with_data_mode(DataMode::Normal),
         None,
+        context.local_media(),
+        context.ice_config(),
+        None,
     );
 
     cm.synchronize().expect(error_line!());
@@ -1467,6 +1462,9 @@ fn offer_after_hangup_and_ice() {
         call_id,
         format!("CONTEXT-{}", context.prng.generate::<u16>()),
         CallConfig::default().with_data_mode(DataMode::Normal),
+        None,
+        context.local_media(),
+        context.ice_config(),
         None,
     );
 
@@ -1515,6 +1513,9 @@ fn offer_after_hangup_with_intervening_ice_for_other_call() {
         call_id,
         format!("CONTEXT-{}", context.prng.generate::<u16>()),
         CallConfig::default().with_data_mode(DataMode::Normal),
+        None,
+        context.local_media(),
+        context.ice_config(),
         None,
     );
 
@@ -1566,6 +1567,9 @@ fn offer_after_hangup_with_intervening_hangup_for_other_call() {
         call_id,
         format!("CONTEXT-{}", context.prng.generate::<u16>()),
         CallConfig::default().with_data_mode(DataMode::Normal),
+        None,
+        context.local_media(),
+        context.ice_config(),
         None,
     );
 
@@ -1623,6 +1627,9 @@ fn offer_after_ice_with_previous_ice_for_other_call() {
         active_call.call_id(),
         format!("CONTEXT-{}", context.prng.generate::<u16>()),
         CallConfig::default().with_data_mode(DataMode::Normal),
+        None,
+        context.local_media(),
+        context.ice_config(),
         None,
     );
 
@@ -2183,10 +2190,7 @@ fn received_status_before_accepted() {
 
     assert_eq!(
         Some(2_000_000),
-        active_connection
-            .app_connection()
-            .unwrap()
-            .max_bitrate_bps()
+        active_connection.peer_connection_rffi().max_bitrate_bps()
     );
 
     cm.accept_call(active_call.call_id());
@@ -2198,10 +2202,7 @@ fn received_status_before_accepted() {
 
     assert_eq!(
         Some(50_000),
-        active_connection
-            .app_connection()
-            .unwrap()
-            .max_bitrate_bps()
+        active_connection.peer_connection_rffi().max_bitrate_bps()
     );
 }
 

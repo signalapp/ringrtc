@@ -68,7 +68,9 @@ use crate::{
             VideoSink, VideoTrack, configure_dred_from_assets,
         },
         peer_connection::{AudioLevel, PeerConnection, Protocol, ReceivedAudioLevel, SendRates},
-        peer_connection_factory::{self as pcf, AudioJitterBufferConfig, PeerConnectionFactory},
+        peer_connection_factory::{
+            self as pcf, AudioJitterBufferConfig, IceServers, PeerConnectionFactory,
+        },
         peer_connection_observer::{
             IceConnectionState, NetworkRoute, PeerConnectionObserver, PeerConnectionObserverTrait,
         },
@@ -1298,7 +1300,7 @@ pub struct ClientStartParams {
     pub busy: Arc<CallMutex<bool>>,
     pub self_uuid: Arc<CallMutex<Option<UserId>>>,
     pub asset_registry: AssetRegistry,
-    pub peer_connection_factory: Option<PeerConnectionFactory>,
+    pub peer_connection_factory: PeerConnectionFactory,
     pub outgoing_audio_track: AudioTrack,
     pub outgoing_video_track: Option<VideoTrack>,
     pub incoming_video_sink: Option<Box<dyn VideoSink>>,
@@ -1349,29 +1351,6 @@ impl Client {
             group_id: group_id.clone(),
             actor: Actor::start("group-call-client", stopper, move |actor| {
                 debug!("group_call::Client(inner)::new(client_id: {})", client_id);
-
-                let peer_connection_factory = match peer_connection_factory {
-                    None => {
-                        match PeerConnectionFactory::new(
-                            &pcf::AudioConfig::default(),
-                            false,
-                            "",
-                            None,
-                        ) {
-                            Ok(v) => v,
-                            Err(err) => {
-                                observer.handle_ended(
-                                    client_id,
-                                    CallEndReason::FailedToCreatePeerConnectionFactory,
-                                    CallSummary::default(),
-                                );
-                                return Err(err);
-                            }
-                        }
-                    }
-                    Some(v) => v,
-                };
-
                 let (peer_connection_observer_impl, peer_connection_observer) =
                     PeerConnectionObserverImpl::uninitialized(incoming_video_sink)?;
                 // WebRTC uses alphanumeric plus + and /, which is just barely a superset of this,
@@ -1379,7 +1358,7 @@ impl Client {
                 let local_ice_ufrag = random_alphanumeric(4);
                 let local_ice_pwd = random_alphanumeric(22);
                 let audio_rtcp_report_interval_ms = 5000;
-                let ice_servers = vec![];
+                let ice_servers = IceServers::default();
                 let peer_connection = peer_connection_factory
                     .create_peer_connection(
                         peer_connection_observer,
@@ -6464,7 +6443,13 @@ mod tests {
                 busy: fake_busy,
                 self_uuid: fake_self_uuid,
                 asset_registry: fake_asset_registry,
-                peer_connection_factory: None,
+                peer_connection_factory: PeerConnectionFactory::new(
+                    &pcf::AudioConfig::default(),
+                    false,
+                    "",
+                    None,
+                )
+                .expect("failed to create the fake PeerConnectionFactory"),
                 outgoing_audio_track: fake_audio_track,
                 outgoing_video_track: None,
                 incoming_video_sink: None,

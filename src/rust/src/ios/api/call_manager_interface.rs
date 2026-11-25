@@ -22,7 +22,14 @@ use crate::{
         http,
         sfu::{self, DemuxId},
     },
-    webrtc::{self, media, peer_connection::AudioLevel, peer_connection_factory as pcf},
+    webrtc::{
+        self, media,
+        media::{RffiAudioTrack, RffiVideoTrack},
+        peer_connection::AudioLevel,
+        peer_connection_factory::{
+            IceServer, IceServers, PeerConnectionFactory, RffiPeerConnectionFactoryInterface,
+        },
+    },
 };
 
 #[repr(C)]
@@ -142,37 +149,6 @@ pub struct AppIceCandidateArray {
     pub count: size_t,
 }
 
-/// Structure for passing connection details from the application.
-#[repr(C)]
-#[derive(Clone, Debug)]
-#[allow(non_snake_case)]
-pub struct AppConnectionInterface {
-    pub object: *mut c_void,
-    pub pc: *mut c_void,
-    /// Swift object clean up method.
-    pub destroy: extern "C" fn(object: *mut c_void),
-}
-
-// Add an empty Send trait to allow transfer of ownership between threads.
-unsafe impl Send for AppConnectionInterface {}
-
-// Add an empty Sync trait to allow access from multiple threads.
-unsafe impl Sync for AppConnectionInterface {}
-
-impl fmt::Display for AppConnectionInterface {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{:?}", self)
-    }
-}
-
-// Rust owns the connection details object from Swift. Drop it when it
-// goes out of scope.
-impl Drop for AppConnectionInterface {
-    fn drop(&mut self) {
-        (self.destroy)(self.object);
-    }
-}
-
 /// Structure for holding call context details on behalf of the application.
 #[repr(C)]
 #[derive(Clone, Debug)]
@@ -198,44 +174,6 @@ impl fmt::Display for AppCallContext {
 // Rust owns the connection details object from Swift. Drop it when it
 // goes out of scope.
 impl Drop for AppCallContext {
-    fn drop(&mut self) {
-        (self.destroy)(self.object);
-    }
-}
-
-/// Structure for passing media stream instances from the application.
-// See comment of IosMediaStream to understand
-// where this fits in the many layers of wrappers.
-#[repr(C)]
-#[derive(Debug)]
-#[allow(non_snake_case)]
-pub struct AppMediaStreamInterface {
-    // Really a *mut ConnectionMediaStream.
-    pub object: *mut c_void,
-    /// Swift object clean up method.
-    // Really connectionMediaStreamDestroy
-    pub destroy: extern "C" fn(object: *mut c_void),
-    /// Returns a pointer to a RTCMediaStream object.
-    // Really connectionMediaStreamCreateMediaStream
-    pub createMediaStream:
-        extern "C" fn(object: *mut c_void, nativeStream: *mut c_void) -> *mut c_void,
-}
-
-// Add an empty Send trait to allow transfer of ownership between threads.
-unsafe impl Send for AppMediaStreamInterface {}
-
-// Add an empty Sync trait to allow access from multiple threads.
-unsafe impl Sync for AppMediaStreamInterface {}
-
-impl fmt::Display for AppMediaStreamInterface {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{:?}", self)
-    }
-}
-
-// Rust owns the connection details object from Swift. Drop it when it
-// goes out of scope.
-impl Drop for AppMediaStreamInterface {
     fn drop(&mut self) {
         (self.destroy)(self.object);
     }
@@ -391,6 +329,67 @@ fn svc_config_from_app_svc_config(app_svc_config: &AppSvcConfig) -> Option<SvcCo
 #[repr(C)]
 #[derive(Debug)]
 #[allow(non_snake_case)]
+pub struct AppIceServer {
+    pub username: AppByteSlice,
+    pub password: AppByteSlice,
+    pub hostname: AppByteSlice,
+    pub urls: AppByteSliceArray,
+}
+
+#[repr(C)]
+#[derive(Debug)]
+#[allow(non_snake_case)]
+pub struct AppIceServerArray {
+    pub iceServers: *const AppIceServer,
+    pub count: size_t,
+}
+
+fn ice_server_from_app_ice_server(app_ice_server: &AppIceServer) -> Option<IceServer> {
+    let username = string_from_app_slice(&app_ice_server.username).unwrap_or("".to_string());
+    let password = string_from_app_slice(&app_ice_server.password).unwrap_or("".to_string());
+    let hostname = string_from_app_slice(&app_ice_server.hostname).unwrap_or("".to_string());
+    let raw_url_ptrs: &[AppByteSlice] = if app_ice_server.urls.slices.is_null() {
+        &[]
+    } else {
+        unsafe { slice::from_raw_parts(app_ice_server.urls.slices, app_ice_server.urls.count) }
+    };
+    let urls: Vec<String> = raw_url_ptrs
+        .iter()
+        .filter_map(string_from_app_slice)
+        .collect();
+    if urls.len() != app_ice_server.urls.count {
+        return None;
+    }
+    Some(IceServer::new(username, password, hostname, urls))
+}
+
+fn ice_server_array_from_app_ice_servers_array(
+    app_ice_servers_array: &AppIceServerArray,
+) -> Option<IceServers> {
+    let app_ice_servers: &[AppIceServer] = if app_ice_servers_array.iceServers.is_null() {
+        &[]
+    } else {
+        unsafe {
+            slice::from_raw_parts(
+                app_ice_servers_array.iceServers,
+                app_ice_servers_array.count,
+            )
+        }
+    };
+    let ice_servers: Vec<IceServer> = app_ice_servers
+        .iter()
+        .filter_map(ice_server_from_app_ice_server)
+        .collect();
+    if ice_servers.len() == app_ice_servers_array.count {
+        Some(IceServers::new(ice_servers))
+    } else {
+        None
+    }
+}
+
+#[repr(C)]
+#[derive(Debug)]
+#[allow(non_snake_case)]
 /// iOS Interface for communicating with the Swift application.
 pub struct AppInterface {
     /// Raw pointer to the Swift interface object.
@@ -489,25 +488,11 @@ pub struct AppInterface {
         recipients: AppUuidArray,
         endorsements: AppByteSliceArray,
     ),
-    pub onCreateConnectionInterface: extern "C" fn(
-        interfaceObject: *mut c_void,
-        observer: *mut c_void,
-        deviceId: u32,
-        context: *mut c_void,
-        audioJitterBufferMaxPackets: i32,
-        audioJitterBufferMaxTargetDelayMs: i32,
-    ) -> AppConnectionInterface,
-    /// Request that the application create an application Media Stream object
-    /// associated with the given application Connection object.
-    pub onCreateMediaStreamInterface: extern "C" fn(
-        interfaceObject: *mut c_void,
-        connection: *mut c_void,
-    ) -> AppMediaStreamInterface,
     pub onConnectMedia: extern "C" fn(
         interfaceObject: *mut c_void,
         appCallObject: *const c_void,
         context: *mut c_void,
-        stream: *const c_void,
+        stream: *mut c_void,
     ),
     pub onCallConcluded: extern "C" fn(interfaceObject: *mut c_void, appCallObject: *const c_void),
 
@@ -635,9 +620,21 @@ pub extern "C" fn ringrtcVersion_2_76_0() {}
 pub unsafe extern "C" fn ringrtcCreateCallManager(
     appInterface: AppInterface,
     httpClient: *const http::ios::Client,
+    peer_connection_factory: *mut c_void,
 ) -> *mut c_void {
+    let peer_connection_factory =
+        peer_connection_factory as *const RffiPeerConnectionFactoryInterface;
+    if peer_connection_factory.is_null() {
+        return std::ptr::null_mut();
+    }
+    let peer_connection_factory = unsafe {
+        PeerConnectionFactory::from_native_factory(webrtc::Arc::from_owned(
+            webrtc::ptr::OwnedRc::from_ptr(peer_connection_factory),
+        ))
+    };
     if let Some(http_client) = unsafe { httpClient.as_ref() } {
-        call_manager::create(appInterface, http_client.clone()).unwrap_or(std::ptr::null_mut())
+        call_manager::create(appInterface, http_client.clone(), peer_connection_factory)
+            .unwrap_or(std::ptr::null_mut())
     } else {
         std::ptr::null_mut()
     }
@@ -735,7 +732,21 @@ pub extern "C" fn ringrtcProceed(
     appCallContext: AppCallContext,
     callConfig: AppCallConfig,
     audioLevelsIntervalMillis: u64,
+    hideIp: bool,
+    appIceServerArray: AppIceServerArray,
+    nativeAudioTrackOwnedRc: *const c_void,
+    nativeVideoTrackOwnedRc: *const c_void,
 ) -> *mut c_void {
+    let native_audio_track = unsafe {
+        webrtc::Arc::from_owned(webrtc::ptr::OwnedRc::from_ptr(
+            nativeAudioTrackOwnedRc as *const RffiAudioTrack,
+        ))
+    };
+    let native_video_track = unsafe {
+        webrtc::Arc::from_owned(webrtc::ptr::OwnedRc::from_ptr(
+            nativeVideoTrackOwnedRc as *const RffiVideoTrack,
+        ))
+    };
     let audio_levels_interval = if audioLevelsIntervalMillis == 0 {
         None
     } else {
@@ -751,12 +762,19 @@ pub extern "C" fn ringrtcProceed(
     if callConfig.statsIntervalSecs.valid {
         config = config.with_stats_interval_secs(callConfig.statsIntervalSecs.value);
     }
+    let Some(ice_servers) = ice_server_array_from_app_ice_servers_array(&appIceServerArray) else {
+        return ptr::null_mut();
+    };
     match call_manager::proceed(
         callManager as *mut IosCallManager,
         callId,
         appCallContext,
         config,
         audio_levels_interval,
+        hideIp,
+        ice_servers,
+        native_audio_track,
+        native_video_track,
     ) {
         Ok(_v) => {
             // Return the object reference back as indication of success.
@@ -1101,15 +1119,6 @@ pub extern "C" fn ringrtcAccept(callManager: *mut c_void, callId: u64) -> *mut c
 
 #[unsafe(no_mangle)]
 #[allow(non_snake_case)]
-pub extern "C" fn ringrtcGetActiveConnection(callManager: *mut c_void) -> *mut c_void {
-    match call_manager::get_active_connection(callManager as *mut IosCallManager) {
-        Ok(v) => v,
-        Err(_e) => ptr::null_mut(),
-    }
-}
-
-#[unsafe(no_mangle)]
-#[allow(non_snake_case)]
 pub extern "C" fn ringrtcGetActiveCallContext(callManager: *mut c_void) -> *mut c_void {
     match call_manager::get_active_call_context(callManager as *mut IosCallManager) {
         Ok(v) => v,
@@ -1201,12 +1210,19 @@ pub extern "C" fn ringrtcCreateGroupCallClient(
     audio_levels_interval_millis: u64,
     dred_duration: u8,
     svcConfig: AppOptionalSvcConfig,
-    nativePeerConnectionFactoryOwnedRc: *const c_void,
     nativeAudioTrackOwnedRc: *const c_void,
     nativeVideoTrackOwnedRc: *const c_void,
 ) -> group_call::ClientId {
-    // Note that failing these checks will result in the native objects being leaked.
-    // So...don't do that!
+    let native_audio_track = unsafe {
+        webrtc::Arc::from_owned(webrtc::ptr::OwnedRc::from_ptr(
+            nativeAudioTrackOwnedRc as *const media::RffiAudioTrack,
+        ))
+    };
+    let native_video_track = unsafe {
+        webrtc::Arc::from_owned(webrtc::ptr::OwnedRc::from_ptr(
+            nativeVideoTrackOwnedRc as *const media::RffiVideoTrack,
+        ))
+    };
 
     let Some(group_id) = byte_vec_from_app_slice(&groupId) else {
         error!("Invalid groupId");
@@ -1247,18 +1263,8 @@ pub extern "C" fn ringrtcCreateGroupCallClient(
         audio_levels_interval,
         dred_duration,
         svc_config,
-        unsafe {
-            webrtc::ptr::OwnedRc::from_ptr(
-                nativePeerConnectionFactoryOwnedRc
-                    as *const pcf::RffiPeerConnectionFactoryInterface,
-            )
-        },
-        unsafe {
-            webrtc::ptr::OwnedRc::from_ptr(nativeAudioTrackOwnedRc as *const media::RffiAudioTrack)
-        },
-        unsafe {
-            webrtc::ptr::OwnedRc::from_ptr(nativeVideoTrackOwnedRc as *const media::RffiVideoTrack)
-        },
+        native_audio_track,
+        native_video_track,
     ) {
         Ok(client_id) => client_id,
         Err(_e) => group_call::INVALID_CLIENT_ID,
@@ -1278,12 +1284,19 @@ pub extern "C" fn ringrtcCreateCallLinkCallClient(
     audioLevelsIntervalMillis: u64,
     dred_duration: u8,
     svcConfig: AppOptionalSvcConfig,
-    nativePeerConnectionFactoryOwnedRc: *const c_void,
     nativeAudioTrackOwnedRc: *const c_void,
     nativeVideoTrackOwnedRc: *const c_void,
 ) -> group_call::ClientId {
-    // Note that failing these checks will result in the native objects being leaked.
-    // So...don't do that!
+    let native_audio_track = unsafe {
+        webrtc::Arc::from_owned(webrtc::ptr::OwnedRc::from_ptr(
+            nativeAudioTrackOwnedRc as *const media::RffiAudioTrack,
+        ))
+    };
+    let native_video_track = unsafe {
+        webrtc::Arc::from_owned(webrtc::ptr::OwnedRc::from_ptr(
+            nativeVideoTrackOwnedRc as *const media::RffiVideoTrack,
+        ))
+    };
 
     let Some(sfu_url) = string_from_app_slice(&sfuUrl) else {
         error!("Invalid sfuUrl");
@@ -1340,18 +1353,8 @@ pub extern "C" fn ringrtcCreateCallLinkCallClient(
         audio_levels_interval,
         dred_duration,
         svc_config,
-        unsafe {
-            webrtc::ptr::OwnedRc::from_ptr(
-                nativePeerConnectionFactoryOwnedRc
-                    as *const pcf::RffiPeerConnectionFactoryInterface,
-            )
-        },
-        unsafe {
-            webrtc::ptr::OwnedRc::from_ptr(nativeAudioTrackOwnedRc as *const media::RffiAudioTrack)
-        },
-        unsafe {
-            webrtc::ptr::OwnedRc::from_ptr(nativeVideoTrackOwnedRc as *const media::RffiVideoTrack)
-        },
+        native_audio_track,
+        native_video_track,
     ) {
         Ok(client_id) => client_id,
         Err(_e) => group_call::INVALID_CLIENT_ID,

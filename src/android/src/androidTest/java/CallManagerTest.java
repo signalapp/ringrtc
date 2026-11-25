@@ -32,13 +32,13 @@ public class CallManagerTest extends CallTestBase {
 
     @Test
     public void testInitialization() throws Exception {
-        CallManager.createCallManager(mock());
+        createCallManager(mock());
     }
 
     @Test
     public void testPeekNoActiveCall() throws Exception {
         CallManager.Observer observer = mock();
-        CallManager callManager = CallManager.createCallManager(observer);
+        CallManager callManager = createCallManager(observer);
 
         CountDownLatch latch = new CountDownLatch(1);
         callManager.peekGroupCall("sfu.example", new byte[] { 1, 2, 3 }, new ArrayList<>(), result -> {
@@ -81,7 +81,7 @@ public class CallManagerTest extends CallTestBase {
     @Test
     public void testPeekWithPendingUsers() throws Exception {
         CallManager.Observer observer = mock();
-        CallManager callManager = CallManager.createCallManager(observer);
+        CallManager callManager = createCallManager(observer);
 
         UUID user1 = UUID.nameUUIDFromBytes(new byte[] { 1 });
         UUID user2 = UUID.nameUUIDFromBytes(new byte[] { 2 });
@@ -133,7 +133,7 @@ public class CallManagerTest extends CallTestBase {
     @Test
     public void testCallbackExceptionHandling() throws Exception {
         CallManager.Observer observer = mock();
-        CallManager callManager = CallManager.createCallManager(observer);
+        CallManager callManager = createCallManager(observer);
 
         CountDownLatch latch = new CountDownLatch(1);
         callManager.peekGroupCall("sfu.example", new byte[] { 1, 2, 3 }, new ArrayList<>(), result -> {
@@ -164,7 +164,7 @@ public class CallManagerTest extends CallTestBase {
 
     @Test
     public void testAddAssetWithNoSourceThrows() throws Exception {
-        CallManager callManager = CallManager.createCallManager(mock());
+        CallManager callManager = createCallManager(mock());
         try {
             callManager.addAsset("group", (byte[]) null);
             errors.addError(new AssertionError("expected CallException"));
@@ -176,7 +176,7 @@ public class CallManagerTest extends CallTestBase {
 
     @Test
     public void testSetAudioEnableNoActiveCallThrows() throws Exception {
-        CallManager callManager = CallManager.createCallManager(mock());
+        CallManager callManager = createCallManager(mock());
         try {
             callManager.setAudioEnable(true);
             errors.addError(new AssertionError("expected CallException"));
@@ -189,7 +189,7 @@ public class CallManagerTest extends CallTestBase {
         final int GROUP_SIZE = 256;
         final int PARTICIPANTS = 100;
         CallManager.Observer observer = mock();
-        CallManager callManager = CallManager.createCallManager(observer);
+        CallManager callManager = createCallManager(observer);
 
         GroupCall.GroupMemberInfo[] memberInfos = new GroupCall.GroupMemberInfo[GROUP_SIZE];
         StringBuilder participants = new StringBuilder("[");

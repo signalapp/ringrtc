@@ -22,8 +22,7 @@ protocol CallManagerInterfaceDelegate: AnyObject {
     func sendCallMessage(recipientUuid: UUID, message: Data, urgency: CallMessageUrgency)
     func sendCallMessageToGroup(groupId: Data, message: Data, urgency: CallMessageUrgency, overrideRecipients: [UUID])
     func sendCallMessageToAdhocGroup(message: Data, urgency: CallMessageUrgency, expiration: Date, recipientsToEndorsements: [UUID: Data])
-    func onCreateConnection(pcObserverOwned: UnsafeMutableRawPointer?, deviceId: UInt32, appCallContext: CallContext, audioJitterBufferMaxPackets: Int32, audioJitterBufferMaxTargetDelayMs: Int32) -> (connection: Connection, pc: UnsafeMutableRawPointer?)
-    func onConnectMedia(remote: UnsafeRawPointer, appCallContext: CallContext, stream: RTCMediaStream)
+    func onConnectMedia(remote: UnsafeRawPointer, appCallContext: CallContext, nativeStream: UnsafeMutableRawPointer)
     func onCallConcluded(remote: UnsafeRawPointer)
 
     // Group Calls
@@ -83,8 +82,6 @@ class CallManagerInterface {
             sendCallMessage: callManagerInterfaceSendCallMessage,
             sendCallMessageToGroup: callManagerInterfaceSendCallMessageToGroup,
             sendCallMessageToAdhocGroup: callManagerInterfaceSendCallMessageToAdhocGroup,
-            onCreateConnectionInterface: callManagerInterfaceOnCreateConnectionInterface,
-            onCreateMediaStreamInterface: callManagerInterfaceOnCreateMediaStreamInterface,
             onConnectMedia: callManagerInterfaceOnConnectMedia,
             onCallConcluded: callManagerInterfaceOnCallConcluded,
 
@@ -235,20 +232,12 @@ class CallManagerInterface {
         delegate.sendCallMessageToAdhocGroup(message: message, urgency: urgency, expiration: expiration, recipientsToEndorsements: recipientsToEndorsements)
     }
 
-    func onCreateConnection(pcObserverOwned: UnsafeMutableRawPointer?, deviceId: UInt32, appCallContext: CallContext, audioJitterBufferMaxPackets: Int32, audioJitterBufferMaxTargetDelayMs: Int32) -> (connection: Connection, pc: UnsafeMutableRawPointer?)? {
-        guard let delegate = self.callManagerObserverDelegate else {
-            return nil
-        }
-
-        return delegate.onCreateConnection(pcObserverOwned: pcObserverOwned, deviceId: deviceId, appCallContext: appCallContext, audioJitterBufferMaxPackets: audioJitterBufferMaxPackets, audioJitterBufferMaxTargetDelayMs: audioJitterBufferMaxTargetDelayMs)
-    }
-
-    func onConnectedMedia(remote: UnsafeRawPointer, appCallContext: CallContext, stream: RTCMediaStream) {
+    func onConnectedMedia(remote: UnsafeRawPointer, appCallContext: CallContext, nativeStream: UnsafeMutableRawPointer) {
         guard let delegate = self.callManagerObserverDelegate else {
             return
         }
 
-        delegate.onConnectMedia(remote: remote, appCallContext: appCallContext, stream: stream)
+        delegate.onConnectMedia(remote: remote, appCallContext: appCallContext, nativeStream: nativeStream)
     }
 
     func onCallConcluded(remote: UnsafeRawPointer) {
@@ -774,83 +763,7 @@ func callManagerInterfaceSendCallMessageToAdhocGroup(object: UnsafeMutableRawPoi
 }
 
 @available(iOSApplicationExtension, unavailable)
-func callManagerInterfaceOnCreateConnectionInterface(object: UnsafeMutableRawPointer?, pcObserverOwned: UnsafeMutableRawPointer?, deviceId: UInt32, context: UnsafeMutableRawPointer?, audioJitterBufferMaxPackets: Int32, audioJitterBufferMaxTargetDelayMs: Int32) -> AppConnectionInterface {
-    guard let object = object else {
-        failDebug("object was unexpectedly nil")
-
-        // Swift was problematic to pass back some nullable structure, so we
-        // now pass an empty structure back. Check pc for now to validate.
-        return AppConnectionInterface(
-            object: nil,
-            pc: nil,
-            destroy: nil)
-    }
-
-    let obj: CallManagerInterface = Unmanaged.fromOpaque(object).takeUnretainedValue()
-
-    guard let callContext = context else {
-        failDebug("context was unexpectedly nil")
-
-        // Swift was problematic to pass back some nullable structure, so we
-        // now pass an empty structure back. Check pc for now to validate.
-        return AppConnectionInterface(
-            object: nil,
-            pc: nil,
-            destroy: nil)
-    }
-
-    let appCallContext: CallContext = Unmanaged.fromOpaque(callContext).takeUnretainedValue()
-
-    if let connectionDetails = obj.onCreateConnection(pcObserverOwned: pcObserverOwned, deviceId: deviceId, appCallContext: appCallContext, audioJitterBufferMaxPackets: audioJitterBufferMaxPackets, audioJitterBufferMaxTargetDelayMs: audioJitterBufferMaxTargetDelayMs) {
-        return connectionDetails.connection.getWrapper(pc: connectionDetails.pc)
-    } else {
-        // Swift was problematic to pass back some nullable structure, so we
-        // now pass an empty structure back. Check pc for now to validate.
-        return AppConnectionInterface(
-            object: nil,
-            pc: nil,
-            destroy: nil)
-    }
-}
-
-@available(iOSApplicationExtension, unavailable)
-func callManagerInterfaceOnCreateMediaStreamInterface(object: UnsafeMutableRawPointer?, connection: UnsafeMutableRawPointer?) -> AppMediaStreamInterface {
-    guard let object = object else {
-        failDebug("object was unexpectedly nil")
-
-        // Swift was problematic to pass back some nullable structure, so we
-        // now pass an empty structure back.
-        return AppMediaStreamInterface(
-            object: nil,
-            destroy: nil,
-            createMediaStream: nil)
-    }
-
-    let _: CallManagerInterface = Unmanaged.fromOpaque(object).takeUnretainedValue()
-
-    guard let appConnection = connection else {
-        failDebug("appConnection was unexpectedly nil")
-
-        // Swift was problematic to pass back some nullable structure, so we
-        // now pass an empty structure back.
-        return AppMediaStreamInterface(
-            object: nil,
-            destroy: nil,
-            createMediaStream: nil)
-    }
-
-    let connection: Connection = Unmanaged.fromOpaque(appConnection).takeUnretainedValue()
-
-    // For this function, we don't need the Call Manager object to anything, so we
-    // will directly create a ConnectionMediaStream object and return it.
-
-    let appMediaStream = ConnectionMediaStream(connection: connection)
-
-    return appMediaStream.getWrapper()
-}
-
-@available(iOSApplicationExtension, unavailable)
-func callManagerInterfaceOnConnectMedia(object: UnsafeMutableRawPointer?, remote: UnsafeRawPointer?, context: UnsafeMutableRawPointer?, stream: UnsafeRawPointer?) {
+func callManagerInterfaceOnConnectMedia(object: UnsafeMutableRawPointer?, remote: UnsafeRawPointer?, context: UnsafeMutableRawPointer?, nativeStream: UnsafeMutableRawPointer?) {
     guard let object = object else {
         failDebug("object was unexpectedly nil")
         return
@@ -869,14 +782,12 @@ func callManagerInterfaceOnConnectMedia(object: UnsafeMutableRawPointer?, remote
 
     let appCallContext: CallContext = Unmanaged.fromOpaque(callContext).takeUnretainedValue()
 
-    guard let stream = stream else {
+    guard let nativeStream = nativeStream else {
         failDebug("stream was unexpectedly nil")
         return
     }
 
-    let mediaStream: RTCMediaStream = Unmanaged.fromOpaque(stream).takeUnretainedValue()
-
-    obj.onConnectedMedia(remote: remote, appCallContext: appCallContext, stream: mediaStream)
+    obj.onConnectedMedia(remote: remote, appCallContext: appCallContext, nativeStream: nativeStream)
 }
 
 @available(iOSApplicationExtension, unavailable)

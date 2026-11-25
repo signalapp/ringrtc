@@ -24,6 +24,7 @@ use ringrtc::{
     },
     core::{
         call_manager::CallManager,
+        endpoint::{IceConfig, LocalMedia},
         group_call::{self, GroupId},
         signaling,
         util::uuid_to_string,
@@ -32,10 +33,10 @@ use ringrtc::{
         http::{self, Client, sim::HttpClient},
         sfu::{GroupMember, UserId},
     },
-    native::{NativeCallContext, NativePlatform, PeerId, SignalingSender},
+    native::{NativePlatform, PeerId, SignalingSender},
     webrtc::{
         media::{AudioTrack, VideoSink, VideoSource, VideoTrack},
-        peer_connection_factory::{AudioConfig, IceServer, PeerConnectionFactory},
+        peer_connection_factory::{AudioConfig, IceServer, IceServers, PeerConnectionFactory},
     },
 };
 
@@ -87,7 +88,6 @@ struct CallEndpointState {
     incoming_video_sink: Box<dyn VideoSink>,
 
     // connection related resources
-    peer_connection_factory: PeerConnectionFactory,
     delegate_http_client: HttpClient,
     network: Option<DeterministicLossNetwork>,
 
@@ -149,13 +149,13 @@ impl CallEndpoint {
                 let group_handler = Box::new(endpoint);
 
                 let platform = NativePlatform::new(
-                    peer_connection_factory.clone(),
                     signaling_sender,
                     should_assume_messages_sent,
                     state_handler,
                     group_handler,
                 );
-                let call_manager = CallManager::new(platform, http_client)?;
+                let call_manager =
+                    CallManager::new(platform, http_client, peer_connection_factory.clone(), None)?;
 
                 // Initialize media. We'll use the same for each call.
                 let outgoing_audio_track = peer_connection_factory.create_outgoing_audio_track()?;
@@ -188,7 +188,6 @@ impl CallEndpoint {
                     outgoing_audio_track,
                     incoming_video_sink,
 
-                    peer_connection_factory,
                     delegate_http_client,
                     network,
 
@@ -236,15 +235,16 @@ impl CallEndpoint {
         let ice_servers = ice_servers.to_vec();
 
         self.actor.send(move |state| {
-            let call_context = NativeCallContext::new(
+            let local_media = LocalMedia {
+                outgoing_audio_track: state.outgoing_audio_track.clone(),
+                outgoing_video_track: Some(state.outgoing_video_track.clone()),
+            };
+            let ice_config = IceConfig {
                 hide_ip,
-                ice_servers,
-                state.outgoing_audio_track.clone(),
-                state.outgoing_video_track.clone(),
-                state.incoming_video_sink.clone(),
-            );
+                ice_servers: IceServers::new(ice_servers),
+            };
 
-            state.direct_call = Some(DirectCall::new(call_context, call_config));
+            state.direct_call = Some(DirectCall::new(local_media, ice_config, call_config));
         });
     }
 

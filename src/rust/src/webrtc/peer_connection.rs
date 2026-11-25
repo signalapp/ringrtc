@@ -100,6 +100,11 @@ impl PeerConnection {
     }
 
     #[cfg(feature = "sim")]
+    pub fn rffi(&self) -> &webrtc::Arc<RffiPeerConnection> {
+        &self.rffi
+    }
+
+    #[cfg(feature = "sim")]
     pub fn set_rtp_packet_sink(&self, rtp_packet_sink: BoxedRtpPacketSink) {
         unsafe {
             self.rffi

@@ -32,13 +32,14 @@ use crate::{
         call_mutex::CallMutex,
         call_summary::DirectCallSummary,
         connection::{Connection, ConnectionObserverEvent, ConnectionType},
+        endpoint::{IceConfig, LocalMedia},
         platform::Platform,
         signaling, util,
     },
     error::RingRtcError,
     webrtc::{
         ice_gatherer::IceGatherer,
-        media::{MediaStream, configure_dred_from_assets},
+        media::{MediaStream, VideoSink, configure_dred_from_assets},
         peer_connection::AudioLevel,
         peer_connection_observer::NetworkRoute,
     },
@@ -573,6 +574,9 @@ where
         &mut self,
         mut call_config: CallConfig,
         audio_levels_interval: Option<Duration>,
+        local_media: LocalMedia,
+        ice_config: IceConfig,
+        video_sink: Option<Box<dyn VideoSink>>,
     ) -> Result<()> {
         info!("proceed():");
 
@@ -603,9 +607,11 @@ where
                         self,
                         remote_device_id,
                         ConnectionType::Incoming,
-                        pending_call.received.offer.latest_version(),
                         call_config,
                         audio_levels_interval,
+                        local_media,
+                        ice_config,
+                        video_sink,
                     )?;
                     let answer = connection
                         .start_incoming(pending_call.received, pending_call.ice_candidates)?;
@@ -641,9 +647,11 @@ where
                     self,
                     0,
                     ConnectionType::OutgoingParent,
-                    signaling::Version::V4,
                     call_config,
                     audio_levels_interval,
+                    local_media,
+                    ice_config,
+                    video_sink,
                 )?;
                 let (local_secret, ice_gatherer, offer) =
                     parent_connection.start_outgoing_parent(self.media_type)?;
@@ -688,13 +696,18 @@ where
                 let call_manager = self.call_manager()?;
                 let call_config = forking.parent_connection.call_config();
                 let audio_levels_interval = forking.parent_connection.audio_levels_interval();
+                let local_media = forking.parent_connection.local_media();
+                let ice_config = forking.parent_connection.ice_config();
+                let video_sink = forking.parent_connection.incoming_video_sink();
                 let mut child_connection = call_manager.create_connection(
                     self,
                     sender_device_id,
                     ConnectionType::OutgoingChild,
-                    received.answer.latest_version(),
                     call_config.clone(),
                     audio_levels_interval,
+                    local_media.clone(),
+                    ice_config.clone(),
+                    video_sink,
                 )?;
                 child_connection.start_outgoing_child(
                     &forking.local_secret,
@@ -1079,10 +1092,16 @@ where
         &mut self,
         call_config: CallConfig,
         audio_levels_interval: Option<Duration>,
+        local_media: LocalMedia,
+        ice_config: IceConfig,
+        video_sink: Option<Box<dyn VideoSink>>,
     ) -> Result<()> {
         let event = CallEvent::Proceed {
             call_config,
             audio_levels_interval,
+            local_media,
+            ice_config,
+            video_sink,
         };
         self.inject_event(event)
     }

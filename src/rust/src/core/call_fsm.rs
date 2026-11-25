@@ -58,11 +58,14 @@ use crate::{
     core::{
         call::{Call, EventStream},
         connection::ConnectionObserverEvent,
+        endpoint::{IceConfig, LocalMedia},
         platform::Platform,
         signaling,
         util::try_scoped,
     },
-    webrtc::{peer_connection::AudioLevel, peer_connection_observer::NetworkRoute},
+    webrtc::{
+        media::VideoSink, peer_connection::AudioLevel, peer_connection_observer::NetworkRoute,
+    },
 };
 
 /// The different types of CallEvents.
@@ -80,6 +83,9 @@ pub enum CallEvent {
     Proceed {
         call_config: CallConfig,
         audio_levels_interval: Option<Duration>,
+        local_media: LocalMedia,
+        ice_config: IceConfig,
+        video_sink: Option<Box<dyn VideoSink>>,
     },
 
     // Informational events
@@ -126,10 +132,13 @@ impl fmt::Display for CallEvent {
             CallEvent::Proceed {
                 call_config,
                 audio_levels_interval,
+                local_media,
+                ice_config,
+                ..
             } => {
                 format!(
-                    "Proceed, call_config: {:?}, audio_levels_interval: {:?}",
-                    call_config, audio_levels_interval
+                    "Proceed, call_config: {:?}, audio_levels_interval: {:?}, local_media: {:?}, ice_config: {:?}",
+                    call_config, audio_levels_interval, local_media, ice_config,
                 )
             }
             CallEvent::SendingOffer => "SendingOffer".to_string(),
@@ -418,7 +427,18 @@ where
             CallEvent::Proceed {
                 call_config,
                 audio_levels_interval,
-            } => self.handle_proceed(call, state, call_config, audio_levels_interval),
+                local_media,
+                ice_config,
+                video_sink,
+            } => self.handle_proceed(
+                call,
+                state,
+                call_config,
+                audio_levels_interval,
+                local_media,
+                ice_config,
+                video_sink,
+            ),
             CallEvent::AcceptCall => self.handle_accept_call(call, state),
             CallEvent::SendingOffer => Ok(()),
             CallEvent::SendingAnswer => Ok(()),
@@ -536,19 +556,29 @@ where
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_proceed(
         &mut self,
         call: Call<T>,
         state: CallState,
         call_config: CallConfig,
         audio_levels_interval: Option<Duration>,
+        local_media: LocalMedia,
+        ice_config: IceConfig,
+        video_sink: Option<Box<dyn VideoSink>>,
     ) -> Result<()> {
         info!("handle_proceed():");
 
         if state == CallState::WaitingToProceed {
             call.set_state(CallState::ConnectingBeforeAccepted)?;
             self.schedule_work_until_terminating(call, "Proceed failed", move |call| {
-                call.proceed(call_config, audio_levels_interval)
+                call.proceed(
+                    call_config,
+                    audio_levels_interval,
+                    local_media,
+                    ice_config,
+                    video_sink,
+                )
             });
         } else {
             self.unexpected_state(state, "Proceed");

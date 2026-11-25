@@ -28,12 +28,14 @@ use ringrtc::{
         call::Call,
         call_manager::{CallManager, CreateGroupCallParams},
         connection::{Connection, ConnectionObserverEvent},
+        endpoint::{IceConfig, LocalMedia},
         group_call, signaling,
     },
     lite::http,
     protobuf,
     sim::sim_platform::SimPlatform,
     webrtc,
+    webrtc::peer_connection_factory::{self as pcf, IceServers, PeerConnectionFactory},
 };
 /*
 use ringrtc::common::{CallDirection, CallId};
@@ -109,6 +111,7 @@ const FSM_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct TestContext {
     platform: SimPlatform,
     call_manager: CallManager<SimPlatform>,
+    peer_connection_factory: PeerConnectionFactory,
     pub prng: Prng,
     call_fsm_pause: RefCell<Option<FsmPause>>,
     connection_fsm_pause: RefCell<Option<FsmPause>>,
@@ -150,13 +153,22 @@ impl TestContext {
 
         let mut platform = SimPlatform::new();
         let http_client = http::DelegatingClient::new(SimHttpDelegate {});
-        let call_manager = CallManager::new(platform.clone(), http_client).unwrap();
+        let peer_connection_factory =
+            PeerConnectionFactory::new(&pcf::AudioConfig::default(), false, "", None).unwrap();
+        let call_manager = CallManager::new(
+            platform.clone(),
+            http_client,
+            peer_connection_factory.clone(),
+            None,
+        )
+        .unwrap();
 
         platform.set_call_manager(call_manager.clone());
 
         Self {
             platform,
             call_manager,
+            peer_connection_factory,
             prng: Prng::new(*RANDOM_SEED),
             call_fsm_pause: RefCell::new(None),
             connection_fsm_pause: RefCell::new(None),
@@ -165,6 +177,23 @@ impl TestContext {
 
     pub fn cm(&self) -> CallManager<SimPlatform> {
         self.call_manager.clone()
+    }
+
+    pub fn local_media(&self) -> LocalMedia {
+        LocalMedia {
+            outgoing_audio_track: self
+                .peer_connection_factory
+                .create_outgoing_audio_track()
+                .unwrap(),
+            outgoing_video_track: None,
+        }
+    }
+
+    pub fn ice_config(&self) -> IceConfig {
+        IceConfig {
+            hide_ip: false,
+            ice_servers: IceServers::default(),
+        }
     }
 
     pub fn active_call(&self) -> Call<SimPlatform> {
@@ -392,7 +421,6 @@ impl TestContext {
             audio_levels_interval: None,
             dred_duration: 0,
             svc_config: None,
-            peer_connection_factory: None,
             outgoing_audio_track: ringrtc::webrtc::media::AudioTrack::new(
                 webrtc::Arc::null(),
                 None,

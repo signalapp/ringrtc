@@ -18,15 +18,11 @@ use std::{
 };
 
 use crate::{
-    common::{
-        ApplicationEvent, CallConfig, CallDirection, CallEndReason, CallId, CallMediaType,
-        DeviceId, Result,
-    },
+    common::{ApplicationEvent, CallDirection, CallEndReason, CallId, CallMediaType, Result},
     core::{
-        call::Call,
         call_manager::CallManager,
         call_summary::CallSummary,
-        connection::{Connection, ConnectionType},
+        connection::Connection,
         group_call,
         platform::{Platform, PlatformItem},
         signaling,
@@ -35,9 +31,8 @@ use crate::{
     sim::error::SimError,
     webrtc::{
         media::{MediaStream, VideoTrack},
-        peer_connection::{AudioLevel, PeerConnection, ReceivedAudioLevel},
+        peer_connection::{AudioLevel, ReceivedAudioLevel},
         peer_connection_observer::NetworkRoute,
-        sim::peer_connection::RffiPeerConnection,
     },
 };
 
@@ -146,44 +141,7 @@ impl Drop for SimPlatform {
 impl Platform for SimPlatform {
     type AppIncomingMedia = SimPlatformItem;
     type AppRemotePeer = SimPlatformItem;
-    type AppConnection = RffiPeerConnection;
     type AppCallContext = SimPlatformItem;
-
-    fn create_connection(
-        &mut self,
-        call: &Call<Self>,
-        remote_device_id: DeviceId,
-        connection_type: ConnectionType,
-        signaling_version: signaling::Version,
-        call_config: CallConfig,
-        audio_levels_interval: Option<Duration>,
-    ) -> Result<Connection<Self>> {
-        info!(
-            "create_connection(): call_id: {} remote_device_id: {}, signaling_version: {:?}",
-            call.call_id(),
-            remote_device_id,
-            signaling_version,
-        );
-
-        let fake_pc = RffiPeerConnection::new();
-
-        let connection = Connection::new(
-            call.clone(),
-            remote_device_id,
-            connection_type,
-            call_config,
-            audio_levels_interval,
-            None,
-        )
-        .unwrap();
-        connection.set_app_connection(fake_pc).unwrap();
-
-        let peer_connection = PeerConnection::new(connection.peer_connection_rffi(), None, None);
-
-        connection.set_peer_connection(peer_connection).unwrap();
-
-        Ok(connection)
-    }
 
     fn on_start_call(
         &self,

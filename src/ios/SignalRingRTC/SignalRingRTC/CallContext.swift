@@ -14,24 +14,17 @@ public class CallContext {
     // A camera queue on which to perform camera operations.
     private static let cameraQueue = DispatchQueue(label: "CallContextCameraQueue")
 
-    let iceServers: [RTCIceServer]
-    let hideIp: Bool
-
-    let audioSource: RTCAudioSource
     let audioTrack: RTCAudioTrack
-    weak var videoCaptureController: VideoCaptureController!
-    let videoSource: RTCVideoSource
     let videoTrack: RTCVideoTrack
+    weak var videoCaptureController: VideoCaptureController!
 
     // Cache the latest settings so we don't repeat them.
     var currentVideoEnableSetting: Bool
+    
+    var remoteMediaStream: RTCMediaStream?
 
-    init (iceServers: [RTCIceServer], hideIp: Bool, audioSource: RTCAudioSource, audioTrack: RTCAudioTrack, videoSource: RTCVideoSource, videoTrack: RTCVideoTrack, videoCaptureController: VideoCaptureController) {
-        self.iceServers = iceServers
-        self.hideIp = hideIp
-        self.audioSource = audioSource
+    init (audioTrack: RTCAudioTrack, videoTrack: RTCVideoTrack, videoCaptureController: VideoCaptureController) {
         self.audioTrack = audioTrack
-        self.videoSource = videoSource
         self.videoTrack = videoTrack
         self.videoCaptureController = videoCaptureController
 

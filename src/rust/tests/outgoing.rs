@@ -77,6 +77,9 @@ fn start_outbound_and_proceed() -> TestContext {
         format!("CONTEXT-{}", context.prng.generate::<u16>()),
         CallConfig::default().with_data_mode(DataMode::Normal),
         None,
+        context.local_media(),
+        context.ice_config(),
+        None,
     );
 
     cm.synchronize().expect(error_line!());
@@ -132,6 +135,9 @@ fn start_outbound_n_remote_call(n_remotes: u16) -> TestContext {
         active_call.call_id(),
         format!("CONTEXT-{}", context.prng.generate::<u16>()),
         CallConfig::default().with_data_mode(DataMode::Normal),
+        None,
+        context.local_media(),
+        context.ice_config(),
         None,
     );
 
@@ -931,10 +937,7 @@ fn update_data_mode_default() {
 
     assert_eq!(
         Some(2_000_000),
-        active_connection
-            .app_connection()
-            .unwrap()
-            .max_bitrate_bps()
+        active_connection.peer_connection_rffi().max_bitrate_bps()
     );
 
     active_connection
@@ -946,18 +949,14 @@ fn update_data_mode_default() {
 
     assert_eq!(
         Some(2_000_000),
-        active_connection
-            .app_connection()
-            .unwrap()
-            .max_bitrate_bps()
+        active_connection.peer_connection_rffi().max_bitrate_bps()
     );
 
     // It's not sent because that's what it starts as.
     assert_eq!(
         None,
         active_connection
-            .app_connection()
-            .unwrap()
+            .peer_connection_rffi()
             .last_sent_max_bitrate_bps()
     )
 }
@@ -979,17 +978,13 @@ fn update_data_mode_low() {
 
     assert_eq!(
         Some(300_000),
-        active_connection
-            .app_connection()
-            .unwrap()
-            .max_bitrate_bps()
+        active_connection.peer_connection_rffi().max_bitrate_bps()
     );
 
     assert_eq!(
         Some(300_000),
         active_connection
-            .app_connection()
-            .unwrap()
+            .peer_connection_rffi()
             .last_sent_max_bitrate_bps()
     )
 }
@@ -1015,17 +1010,13 @@ fn update_data_mode_when_relayed(local: bool) {
 
     assert_eq!(
         Some(1_000_000),
-        active_connection
-            .app_connection()
-            .unwrap()
-            .max_bitrate_bps()
+        active_connection.peer_connection_rffi().max_bitrate_bps()
     );
 
     assert_eq!(
         None,
         active_connection
-            .app_connection()
-            .unwrap()
+            .peer_connection_rffi()
             .last_sent_max_bitrate_bps()
     );
 
@@ -1037,17 +1028,13 @@ fn update_data_mode_when_relayed(local: bool) {
 
     assert_eq!(
         Some(300_000),
-        active_connection
-            .app_connection()
-            .unwrap()
-            .max_bitrate_bps()
+        active_connection.peer_connection_rffi().max_bitrate_bps()
     );
 
     assert_eq!(
         Some(300_000),
         active_connection
-            .app_connection()
-            .unwrap()
+            .peer_connection_rffi()
             .last_sent_max_bitrate_bps()
     );
 
@@ -1059,10 +1046,7 @@ fn update_data_mode_when_relayed(local: bool) {
 
     assert_eq!(
         Some(1_000_000),
-        active_connection
-            .app_connection()
-            .unwrap()
-            .max_bitrate_bps()
+        active_connection.peer_connection_rffi().max_bitrate_bps()
     );
 
     // Even though we limit what we *send* when using TURN, we don't
@@ -1070,8 +1054,7 @@ fn update_data_mode_when_relayed(local: bool) {
     assert_eq!(
         Some(2_000_000),
         active_connection
-            .app_connection()
-            .unwrap()
+            .peer_connection_rffi()
             .last_sent_max_bitrate_bps()
     );
 
@@ -1089,17 +1072,13 @@ fn update_data_mode_when_relayed(local: bool) {
 
     assert_eq!(
         Some(2_000_000),
-        active_connection
-            .app_connection()
-            .unwrap()
-            .max_bitrate_bps()
+        active_connection.peer_connection_rffi().max_bitrate_bps()
     );
 
     assert_eq!(
         Some(2_000_000),
         active_connection
-            .app_connection()
-            .unwrap()
+            .peer_connection_rffi()
             .last_sent_max_bitrate_bps()
     );
 }
@@ -1194,8 +1173,7 @@ fn ice_candidate_removal() {
     assert_eq!(
         vec![removed_address],
         active_connection
-            .app_connection()
-            .unwrap()
+            .peer_connection_rffi()
             .removed_ice_candidates()
     );
 }
@@ -2115,10 +2093,7 @@ fn received_status_before_accepted() {
 
     assert_eq!(
         Some(2_000_000),
-        active_connection
-            .app_connection()
-            .unwrap()
-            .max_bitrate_bps()
+        active_connection.peer_connection_rffi().max_bitrate_bps()
     );
 
     active_connection
@@ -2132,10 +2107,7 @@ fn received_status_before_accepted() {
 
     assert_eq!(
         Some(50_000),
-        active_connection
-            .app_connection()
-            .unwrap()
-            .max_bitrate_bps()
+        active_connection.peer_connection_rffi().max_bitrate_bps()
     );
 }
 
@@ -2203,6 +2175,9 @@ fn outbound_proceed_with_error() {
         active_call.call_id(),
         format!("CONTEXT-{}", context.prng.generate::<u16>()),
         CallConfig::default().with_data_mode(DataMode::Normal),
+        None,
+        context.local_media(),
+        context.ice_config(),
         None,
     );
 
@@ -2325,8 +2300,7 @@ fn outbound_multiple_remote_devices() {
     );
     assert!(
         !active_connection
-            .app_connection()
-            .unwrap()
+            .peer_connection_rffi()
             .outgoing_audio_enabled(),
     );
     active_connection
@@ -2345,8 +2319,7 @@ fn outbound_multiple_remote_devices() {
     );
     assert!(
         active_connection
-            .app_connection()
-            .unwrap()
+            .peer_connection_rffi()
             .outgoing_audio_enabled(),
     );
 
@@ -2568,6 +2541,9 @@ fn glare_before_connect_loser_with_incoming_ice_candidates_before_start() {
         format!("CONTEXT-{}", context.prng.generate::<u16>()),
         CallConfig::default().with_data_mode(DataMode::Normal),
         None,
+        context.local_media(),
+        context.ice_config(),
+        None,
     );
 
     cm.synchronize().expect(error_line!());
@@ -2633,6 +2609,9 @@ fn glare_before_connect_loser_with_incoming_ice_candidates_before_start() {
         format!("CONTEXT-{}", context.prng.generate::<u16>()),
         CallConfig::default().with_data_mode(DataMode::Normal),
         None,
+        context.local_media(),
+        context.ice_config(),
+        None,
     );
 
     cm.synchronize().expect(error_line!());
@@ -2693,6 +2672,9 @@ fn glare_before_connect_loser_with_incoming_ice_candidates_after_start() {
         incoming_call_id,
         format!("CONTEXT-{}", context.prng.generate::<u16>()),
         CallConfig::default().with_data_mode(DataMode::Normal),
+        None,
+        context.local_media(),
+        context.ice_config(),
         None,
     );
 
@@ -2905,6 +2887,9 @@ fn start_outbound_receive_busy() {
         call_id,
         format!("CONTEXT-{}", context.prng.generate::<u16>()),
         CallConfig::default().with_data_mode(DataMode::Normal),
+        None,
+        context.local_media(),
+        context.ice_config(),
         None,
     );
 
@@ -3620,7 +3605,7 @@ fn hangup_when_call_ended_notification_fails() {
 
     let context = connected_and_accepted_outbound_call();
     let mut cm = context.cm();
-    let peer_connection = context.active_connection().app_connection().unwrap();
+    let peer_connection = context.active_connection().peer_connection_rffi();
 
     context.force_call_ended_failure(true);
 
@@ -3644,7 +3629,7 @@ fn hangup_with_saturated_call_fsm_queue() {
 
     let context = connected_and_accepted_outbound_call();
     let mut cm = context.cm();
-    let peer_connection = context.active_connection().app_connection().unwrap();
+    let peer_connection = context.active_connection().peer_connection_rffi();
 
     context.pause_call_fsm();
     assert!(context.fill_call_fsm_queue() > 0);
@@ -3671,7 +3656,7 @@ fn hangup_with_saturated_connection_fsm_queue() {
 
     let context = connected_and_accepted_outbound_call();
     let mut cm = context.cm();
-    let peer_connection = context.active_connection().app_connection().unwrap();
+    let peer_connection = context.active_connection().peer_connection_rffi();
 
     context.pause_connection_fsm();
     assert!(context.fill_connection_fsm_queue() > 0);
@@ -3696,7 +3681,7 @@ fn remote_hangup_with_full_connection_fsm_queue() {
     test_init();
 
     let context = connected_and_accepted_outbound_call();
-    let peer_connection = context.active_connection().app_connection().unwrap();
+    let peer_connection = context.active_connection().peer_connection_rffi();
     let call_id = context.active_call().call_id();
 
     context.pause_connection_fsm();
@@ -3776,7 +3761,7 @@ fn connection_reaches_terminated_when_fsm_cannot_quiesce() {
     let context = connected_and_accepted_outbound_call();
     let mut cm = context.cm();
     let active_connection = context.active_connection();
-    let peer_connection = active_connection.app_connection().expect(error_line!());
+    let peer_connection = active_connection.peer_connection_rffi();
 
     context.pause_connection_fsm();
     assert!(context.fill_connection_fsm_queue() > 0);
@@ -3814,8 +3799,8 @@ fn terminate_closes_peer_connection_with_poisoned_webrtc_mutex() {
     let context = connected_and_accepted_outbound_call();
     let mut cm = context.cm();
     let active_connection = context.active_connection();
-    // Capture this before poisoning; app_connection() takes the same mutex.
-    let peer_connection = active_connection.app_connection().expect(error_line!());
+    // Capture this before poisoning; peer_connection_rffi() takes the same mutex.
+    let peer_connection = active_connection.peer_connection_rffi();
 
     active_connection.poison_webrtc_lock();
 
@@ -3835,10 +3820,7 @@ fn terminate_closes_peer_connection_with_poisoned_connection_map() {
 
     let context = connected_and_accepted_outbound_call();
     let mut cm = context.cm();
-    let peer_connection = context
-        .active_connection()
-        .app_connection()
-        .expect(error_line!());
+    let peer_connection = context.active_connection().peer_connection_rffi();
 
     context.active_call().poison_connection_map();
 
@@ -3858,10 +3840,7 @@ fn terminate_closes_peer_connection_with_poisoned_forking() {
 
     let context = connected_and_accepted_outbound_call();
     let mut cm = context.cm();
-    let peer_connection = context
-        .active_connection()
-        .app_connection()
-        .expect(error_line!());
+    let peer_connection = context.active_connection().peer_connection_rffi();
 
     context.active_call().poison_forking();
 

@@ -308,15 +308,6 @@ typedef const struct RffiMediaStream *OwnedRc_RffiMediaStream;
 
 typedef const struct RffiJavaMediaStream *Borrowed_RffiJavaMediaStream;
 
-/**
- * Incomplete type for C++ PeerConnection.
- */
-typedef struct RffiPeerConnection {
-    uint8_t _private[0];
-} RffiPeerConnection;
-
-typedef const struct RffiPeerConnection *BorrowedRc_RffiPeerConnection;
-
 #if defined(TARGET_OS_IOS)
 /**
  * Swift "Float32?"
@@ -384,37 +375,6 @@ typedef struct AppByteSliceArray {
     const struct AppByteSlice *slices;
     size_t count;
 } AppByteSliceArray;
-#endif
-
-#if defined(TARGET_OS_IOS)
-/**
- * Structure for passing connection details from the application.
- */
-typedef struct AppConnectionInterface {
-    void *object;
-    void *pc;
-    /**
-     * Swift object clean up method.
-     */
-    void (*destroy)(void *object);
-} AppConnectionInterface;
-#endif
-
-#if defined(TARGET_OS_IOS)
-/**
- * Structure for passing media stream instances from the application.
- */
-typedef struct AppMediaStreamInterface {
-    void *object;
-    /**
-     * Swift object clean up method.
-     */
-    void (*destroy)(void *object);
-    /**
-     * Returns a pointer to a RTCMediaStream object.
-     */
-    void *(*createMediaStream)(void *object, void *nativeStream);
-} AppMediaStreamInterface;
 #endif
 
 typedef uint32_t ClientId;
@@ -584,22 +544,10 @@ typedef struct AppInterface {
                                         uint64_t expiration,
                                         struct AppUuidArray recipients,
                                         struct AppByteSliceArray endorsements);
-    struct AppConnectionInterface (*onCreateConnectionInterface)(void *interfaceObject,
-                                                                 void *observer,
-                                                                 uint32_t deviceId,
-                                                                 void *context,
-                                                                 int32_t audioJitterBufferMaxPackets,
-                                                                 int32_t audioJitterBufferMaxTargetDelayMs);
-    /**
-     * Request that the application create an application Media Stream object
-     * associated with the given application Connection object.
-     */
-    struct AppMediaStreamInterface (*onCreateMediaStreamInterface)(void *interfaceObject,
-                                                                   void *connection);
     void (*onConnectMedia)(void *interfaceObject,
                            const void *appCallObject,
                            void *context,
-                           const void *stream);
+                           void *stream);
     void (*onCallConcluded)(void *interfaceObject, const void *appCallObject);
     void (*groupCallRingUpdate)(void *interfaceObject,
                                 struct AppByteSlice groupId,
@@ -694,6 +642,22 @@ typedef struct AppCallConfig {
     bool enableH265Decode;
     struct AppOptionalUInt16 statsIntervalSecs;
 } AppCallConfig;
+#endif
+
+#if defined(TARGET_OS_IOS)
+typedef struct AppIceServer {
+    struct AppByteSlice username;
+    struct AppByteSlice password;
+    struct AppByteSlice hostname;
+    struct AppByteSliceArray urls;
+} AppIceServer;
+#endif
+
+#if defined(TARGET_OS_IOS)
+typedef struct AppIceServerArray {
+    const struct AppIceServer *iceServers;
+    size_t count;
+} AppIceServerArray;
 #endif
 
 #if defined(TARGET_OS_IOS)
@@ -817,6 +781,15 @@ typedef struct RffiVideoFrameBuffer {
 typedef const struct RffiVideoFrameBuffer *BorrowedRc_RffiVideoFrameBuffer;
 
 typedef const struct RffiVideoFrameBuffer *OwnedRc_RffiVideoFrameBuffer;
+
+/**
+ * Incomplete type for C++ PeerConnection.
+ */
+typedef struct RffiPeerConnection {
+    uint8_t _private[0];
+} RffiPeerConnection;
+
+typedef const struct RffiPeerConnection *BorrowedRc_RffiPeerConnection;
 
 typedef const uint32_t *Borrowed_u32;
 
@@ -1316,16 +1289,9 @@ void Java_org_signal_ringrtc_CallManager_ringrtcInitialize(EnvUnowned unowned_en
 #if defined(TARGET_OS_ANDROID)
 jlong Java_org_signal_ringrtc_CallManager_ringrtcCreateCallManager(EnvUnowned unowned_env,
                                                                    JClass _class,
-                                                                   JObject jni_call_manager);
-#endif
-
-#if defined(TARGET_OS_ANDROID)
-jlong Java_org_signal_ringrtc_CallManager_ringrtcCreatePeerConnection(EnvUnowned unowned_env,
-                                                                      JObject _object,
-                                                                      jlong peer_connection_factory,
-                                                                      jlong native_connection_borrowed,
-                                                                      JObject jni_rtc_config,
-                                                                      JObject jni_media_constraints);
+                                                                   JObject jni_call_manager,
+                                                                   jlong direct_pcf_borrowed_rc,
+                                                                   jlong group_pcf_borrowed_rc);
 #endif
 
 #if defined(TARGET_OS_ANDROID)
@@ -1360,7 +1326,11 @@ void Java_org_signal_ringrtc_CallManager_ringrtcProceed(EnvUnowned unowned_env,
                                                         jlong call_id,
                                                         JObject jni_call_context,
                                                         JObject jni_call_config,
-                                                        jint audio_levels_interval_millis);
+                                                        jint audio_levels_interval_millis,
+                                                        jboolean hide_ip,
+                                                        JObject jni_ice_servers,
+                                                        jlong audio_track,
+                                                        jlong video_track);
 #endif
 
 #if defined(TARGET_OS_ANDROID)
@@ -1481,12 +1451,6 @@ void Java_org_signal_ringrtc_CallManager_ringrtcAcceptCall(EnvUnowned unowned_en
                                                            JObject _object,
                                                            jlong call_manager,
                                                            jlong call_id);
-#endif
-
-#if defined(TARGET_OS_ANDROID)
-jobject Java_org_signal_ringrtc_CallManager_ringrtcGetActiveConnection(EnvUnowned unowned_env,
-                                                                       JObject _object,
-                                                                       jlong call_manager);
 #endif
 
 #if defined(TARGET_OS_ANDROID)
@@ -1625,7 +1589,6 @@ jlong Java_org_signal_ringrtc_GroupCall_ringrtcCreateGroupCallClient(EnvUnowned 
                                                                      jint audio_levels_interval_millis,
                                                                      jbyte dred_duration,
                                                                      JObject svc_config,
-                                                                     jlong native_peer_connection_factory_borrowed_rc,
                                                                      jlong native_audio_track_borrowed_rc,
                                                                      jlong native_video_track_borrowed_rc);
 #endif
@@ -1643,7 +1606,6 @@ jlong Java_org_signal_ringrtc_GroupCall_ringrtcCreateCallLinkCallClient(EnvUnown
                                                                         jint audio_levels_interval_millis,
                                                                         jbyte dred_duration,
                                                                         JObject svc_config,
-                                                                        jlong native_peer_connection_factory_borrowed_rc,
                                                                         jlong native_audio_track_borrowed_rc,
                                                                         jlong native_video_track_borrowed_rc);
 #endif
@@ -1845,30 +1807,14 @@ extern void Rust_deleteJavaMediaStream(Owned_RffiJavaMediaStream rffi_java_media
 extern jobject Rust_getJavaMediaStreamObject(Borrowed_RffiJavaMediaStream rffi_java_media_stream);
 #endif
 
-#if defined(TARGET_OS_ANDROID)
-/**
- * Export the nativeCreatePeerConnection() call from the
- * org.webrtc.PeerConnectionFactory class.
- */
-extern jlong Java_org_webrtc_PeerConnectionFactory_nativeCreatePeerConnection(EnvUnowned unowned_env,
-                                                                              JClass class_,
-                                                                              jlong factory,
-                                                                              JObject rtcConfig,
-                                                                              JObject constraints,
-                                                                              jlong nativeObserver,
-                                                                              JObject sslCertificateVerifier);
-#endif
-
-#if defined(TARGET_OS_ANDROID)
-extern BorrowedRc_RffiPeerConnection Rust_borrowPeerConnectionFromJniOwnedPeerConnection(int64_t jni_owned_pc);
-#endif
-
 #if defined(TARGET_OS_IOS)
 void ringrtcVersion_2_76_0(void);
 #endif
 
 #if defined(TARGET_OS_IOS)
-void *ringrtcCreateCallManager(struct AppInterface appInterface, const Client *httpClient);
+void *ringrtcCreateCallManager(struct AppInterface appInterface,
+                               const Client *httpClient,
+                               void *peer_connection_factory);
 #endif
 
 #if defined(TARGET_OS_IOS)
@@ -1895,7 +1841,11 @@ void *ringrtcProceed(void *callManager,
                      uint64_t callId,
                      struct AppCallContext appCallContext,
                      struct AppCallConfig callConfig,
-                     uint64_t audioLevelsIntervalMillis);
+                     uint64_t audioLevelsIntervalMillis,
+                     bool hideIp,
+                     struct AppIceServerArray appIceServerArray,
+                     const void *nativeAudioTrackOwnedRc,
+                     const void *nativeVideoTrackOwnedRc);
 #endif
 
 #if defined(TARGET_OS_IOS)
@@ -1979,10 +1929,6 @@ void *ringrtcAccept(void *callManager, uint64_t callId);
 #endif
 
 #if defined(TARGET_OS_IOS)
-void *ringrtcGetActiveConnection(void *callManager);
-#endif
-
-#if defined(TARGET_OS_IOS)
 void *ringrtcGetActiveCallContext(void *callManager);
 #endif
 
@@ -2018,7 +1964,6 @@ ClientId ringrtcCreateGroupCallClient(void *callManager,
                                       uint64_t audio_levels_interval_millis,
                                       uint8_t dred_duration,
                                       struct AppOptionalSvcConfig svcConfig,
-                                      const void *nativePeerConnectionFactoryOwnedRc,
                                       const void *nativeAudioTrackOwnedRc,
                                       const void *nativeVideoTrackOwnedRc);
 #endif
@@ -2034,7 +1979,6 @@ ClientId ringrtcCreateCallLinkCallClient(void *callManager,
                                          uint64_t audioLevelsIntervalMillis,
                                          uint8_t dred_duration,
                                          struct AppOptionalSvcConfig svcConfig,
-                                         const void *nativePeerConnectionFactoryOwnedRc,
                                          const void *nativeAudioTrackOwnedRc,
                                          const void *nativeVideoTrackOwnedRc);
 #endif

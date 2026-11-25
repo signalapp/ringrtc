@@ -13,55 +13,27 @@ use strum::EnumDiscriminants;
 
 use crate::{
     common::{
-        ApplicationEvent, CallConfig, CallDirection, CallEndReason, CallId, CallMediaType,
-        DeviceId, Result,
+        ApplicationEvent, CallDirection, CallEndReason, CallId, CallMediaType, DeviceId, Result,
     },
     core::{
-        call::Call,
         call_summary::CallSummary,
-        connection::{Connection, ConnectionType},
+        connection::Connection,
         group_call,
         platform::{Platform, PlatformItem},
         signaling,
     },
     lite::sfu::{self, DemuxId, PeekInfo, PeekResult, UserId},
     webrtc::{
-        media::{AudioTrack, MediaStream, VideoSink, VideoTrack},
+        media::{MediaStream, VideoTrack},
         peer_connection::{AudioLevel, ReceivedAudioLevel},
-        peer_connection_factory::{IceServer, PeerConnectionFactory, RffiPeerConnectionKind},
-        peer_connection_observer::{NetworkRoute, PeerConnectionObserver},
+        peer_connection_observer::NetworkRoute,
     },
 };
 
 // This serves as the Platform::AppCallContext
-// Users of the native platform must provide these things
-// for each call.
-#[derive(Clone)]
-pub struct NativeCallContext {
-    hide_ip: bool,
-    ice_servers: Vec<IceServer>,
-    outgoing_audio_track: AudioTrack,
-    outgoing_video_track: VideoTrack,
-    incoming_video_sink: Box<dyn VideoSink>,
-}
-
-impl NativeCallContext {
-    pub fn new(
-        hide_ip: bool,
-        ice_servers: Vec<IceServer>,
-        outgoing_audio_track: AudioTrack,
-        outgoing_video_track: VideoTrack,
-        incoming_video_sink: Box<dyn VideoSink>,
-    ) -> Self {
-        Self {
-            hide_ip,
-            ice_servers,
-            outgoing_audio_track,
-            outgoing_video_track,
-            incoming_video_sink,
-        }
-    }
-}
+// Native calls don't need any per-call context.
+#[derive(Default, Clone)]
+pub struct NativeCallContext;
 
 impl PlatformItem for NativeCallContext {}
 
@@ -74,20 +46,10 @@ pub type PeerId = String;
 
 impl PlatformItem for PeerId {}
 
-// This serves as the Platform::AppConnection
-// But since native PeerConnections are just PeerConnections,
-// we don't need anything here.
-#[derive(Clone)]
-pub struct NativeConnection;
-
-impl PlatformItem for NativeConnection {}
-
 // This serves as the Platform::AppIncomingMedia
 // But since native MediaStreams are just MediaStreams,
 // we don't need anything here.
 type NativeMediaStream = MediaStream;
-
-impl PlatformItem for NativeMediaStream {}
 
 // These are the callbacks that come from a NetworkPlatform:
 // - signaling to send (SignalingSender)
@@ -305,9 +267,6 @@ impl fmt::Debug for GroupUpdate {
 }
 
 pub struct NativePlatform {
-    // Relevant for both group calls and 1:1 calls
-    peer_connection_factory: PeerConnectionFactory,
-
     // Only relevant for 1:1 calls
     signaling_sender: Box<dyn SignalingSender + Send>,
     should_assume_messages_sent: bool,
@@ -319,8 +278,6 @@ pub struct NativePlatform {
 
 impl NativePlatform {
     pub fn new(
-        peer_connection_factory: PeerConnectionFactory,
-
         signaling_sender: Box<dyn SignalingSender + Send>,
         should_assume_messages_sent: bool,
         state_handler: Box<dyn CallStateHandler + Send>,
@@ -328,12 +285,9 @@ impl NativePlatform {
         group_handler: Box<dyn GroupUpdateHandler + Send>,
     ) -> Self {
         Self {
-            peer_connection_factory,
-
             signaling_sender,
             should_assume_messages_sent,
             state_handler,
-
             group_handler,
         }
     }
@@ -409,7 +363,6 @@ impl fmt::Debug for NativePlatform {
 impl Platform for NativePlatform {
     type AppRemotePeer = PeerId;
     type AppCallContext = NativeCallContext;
-    type AppConnection = NativeConnection;
     type AppIncomingMedia = NativeMediaStream;
 
     fn compare_remotes(
@@ -423,57 +376,6 @@ impl Platform for NativePlatform {
         );
 
         Ok(remote_peer1 == remote_peer2)
-    }
-
-    fn create_connection(
-        &mut self,
-        call: &Call<Self>,
-        remote_device_id: DeviceId,
-        connection_type: ConnectionType,
-        signaling_version: signaling::Version,
-        call_config: CallConfig,
-        audio_levels_interval: Option<Duration>,
-    ) -> Result<Connection<Self>> {
-        info!(
-            "NativePlatform::create_connection(): call: {} remote_device_id: {} signaling_version: {:?}",
-            call, remote_device_id, signaling_version
-        );
-
-        let context = call.call_context()?;
-        // Like AndroidPlatform::create_connection
-        let connection = Connection::new(
-            call.clone(),
-            remote_device_id,
-            connection_type,
-            call_config,
-            audio_levels_interval,
-            Some(context.incoming_video_sink),
-        )?;
-
-        // Like android::call_manager::create_peer_connection
-        let pc_observer = PeerConnectionObserver::new(
-            connection.get_connection_ptr()?,
-            false, /* enable_frame_encryption */
-            true,  /* enable_video_frame_event */
-            true,  /* enable_video_frame_content */
-        )?;
-        let kind = if context.hide_ip {
-            RffiPeerConnectionKind::Relayed
-        } else {
-            RffiPeerConnectionKind::Direct
-        };
-        let pc = self.peer_connection_factory.create_peer_connection(
-            pc_observer,
-            kind,
-            &connection.call_config().audio_jitter_buffer_config,
-            connection.call_config().audio_rtcp_report_interval_ms,
-            &context.ice_servers,
-            context.outgoing_audio_track.clone(),
-            Some(context.outgoing_video_track.clone()),
-        )?;
-
-        connection.set_peer_connection(pc)?;
-        Ok(connection)
     }
 
     fn create_incoming_media(

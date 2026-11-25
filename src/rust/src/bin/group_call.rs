@@ -280,7 +280,7 @@ fn main() {
         observer: Box::new(observer.clone()),
         busy,
         self_uuid,
-        peer_connection_factory: None,
+        peer_connection_factory: peer_connection_factory.clone(),
         outgoing_audio_track,
         outgoing_video_track: Some(outgoing_video_track.clone()),
         incoming_video_sink: Some(Box::new(observer.clone())),

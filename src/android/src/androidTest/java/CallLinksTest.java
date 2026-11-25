@@ -3,7 +3,6 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-import org.signal.ringrtc.AudioConfig;
 import org.signal.ringrtc.CallException;
 import org.signal.ringrtc.CallLinkState;
 import org.signal.ringrtc.CallLinkRootKey;
@@ -106,7 +105,7 @@ public class CallLinksTest extends CallTestBase {
     @Test
     public void testCreateSuccessV0() throws Exception {
         CallManager.Observer observer = mock();
-        CallManager callManager = CallManager.createCallManager(observer);
+        CallManager callManager = createCallManager(observer);
 
         CountDownLatch latch = new CountDownLatch(1);
         callManager.createCallLink("sfu.example", new byte[] { 1, 2, 3 }, EXAMPLE_KEY_V1_INVALID, CallLinkRootKey.generateAdminPasskey(), new byte[] { 4, 5, 6 }, CallLinkState.Restrictions.NONE, result -> {
@@ -127,7 +126,7 @@ public class CallLinksTest extends CallTestBase {
     @Test
     public void testCreateSuccessV1() throws Exception {
         CallManager.Observer observer = mock();
-        CallManager callManager = CallManager.createCallManager(observer);
+        CallManager callManager = createCallManager(observer);
 
         CountDownLatch latch = new CountDownLatch(1);
         callManager.createCallLink("sfu.example", new byte[] { 1, 2, 3 }, EXAMPLE_KEY_V1_INVALID, CallLinkRootKey.generateAdminPasskey(), new byte[] { 4, 5, 6 }, CallLinkState.Restrictions.NONE, result -> {
@@ -148,7 +147,7 @@ public class CallLinksTest extends CallTestBase {
     @Test
     public void testCreateFailure() throws Exception {
         CallManager.Observer observer = mock();
-        CallManager callManager = CallManager.createCallManager(observer);
+        CallManager callManager = createCallManager(observer);
 
         CountDownLatch latch = new CountDownLatch(1);
         callManager.createCallLink("sfu.example", new byte[] { 1, 2, 3 }, EXAMPLE_KEY_V1_INVALID, CallLinkRootKey.generateAdminPasskey(), new byte[] { 4, 5, 6 }, CallLinkState.Restrictions.NONE, result -> {
@@ -168,7 +167,7 @@ public class CallLinksTest extends CallTestBase {
     @Test
     public void testReadSuccessV0() throws Exception {
         CallManager.Observer observer = mock();
-        CallManager callManager = CallManager.createCallManager(observer);
+        CallManager callManager = createCallManager(observer);
 
         CountDownLatch latch = new CountDownLatch(1);
         callManager.readCallLink("sfu.example", new byte[] { 1, 2, 3 }, EXAMPLE_KEY, result -> {
@@ -189,7 +188,7 @@ public class CallLinksTest extends CallTestBase {
     @Test
     public void testReadSuccessV1() throws Exception {
         CallManager.Observer observer = mock();
-        CallManager callManager = CallManager.createCallManager(observer);
+        CallManager callManager = createCallManager(observer);
 
         CountDownLatch latch = new CountDownLatch(1);
         callManager.readCallLink("sfu.example", new byte[] { 1, 2, 3 }, EXAMPLE_KEY_V1_VALID, result -> {
@@ -210,7 +209,7 @@ public class CallLinksTest extends CallTestBase {
     @Test
     public void testReadFailure() throws Exception {
         CallManager.Observer observer = mock();
-        CallManager callManager = CallManager.createCallManager(observer);
+        CallManager callManager = createCallManager(observer);
 
         CountDownLatch latch = new CountDownLatch(1);
         callManager.readCallLink("sfu.example", new byte[] { 1, 2, 3 }, EXAMPLE_KEY, result -> {
@@ -230,7 +229,7 @@ public class CallLinksTest extends CallTestBase {
     @Test
     public void testUpdateNameSuccessV0() throws Exception {
         CallManager.Observer observer = mock();
-        CallManager callManager = CallManager.createCallManager(observer);
+        CallManager callManager = createCallManager(observer);
 
         CountDownLatch latch = new CountDownLatch(1);
         callManager.updateCallLinkName("sfu.example", new byte[] { 1, 2, 3 }, EXAMPLE_KEY, CallLinkRootKey.generateAdminPasskey(), "Secret Hideout", result -> {
@@ -249,7 +248,7 @@ public class CallLinksTest extends CallTestBase {
     @Test
     public void testUpdateNameSuccessV1() throws Exception {
         CallManager.Observer observer = mock();
-        CallManager callManager = CallManager.createCallManager(observer);
+        CallManager callManager = createCallManager(observer);
 
         CountDownLatch latch = new CountDownLatch(1);
         callManager.updateCallLinkName("sfu.example", new byte[] { 1, 2, 3 }, EXAMPLE_KEY_V1_VALID, CallLinkRootKey.generateAdminPasskey(), "Secret Hideout", result -> {
@@ -268,7 +267,7 @@ public class CallLinksTest extends CallTestBase {
     @Test
     public void testUpdateNameFailure() throws Exception {
         CallManager.Observer observer = mock();
-        CallManager callManager = CallManager.createCallManager(observer);
+        CallManager callManager = createCallManager(observer);
 
         CountDownLatch latch = new CountDownLatch(1);
         callManager.updateCallLinkName("sfu.example", new byte[] { 1, 2, 3 }, EXAMPLE_KEY, CallLinkRootKey.generateAdminPasskey(), "Secret Hideout", result -> {
@@ -286,7 +285,7 @@ public class CallLinksTest extends CallTestBase {
     @Test
     public void testUpdateNameEmptySuccess() throws Exception {
         CallManager.Observer observer = mock();
-        CallManager callManager = CallManager.createCallManager(observer);
+        CallManager callManager = createCallManager(observer);
 
         CountDownLatch latch = new CountDownLatch(1);
         callManager.updateCallLinkName("sfu.example", new byte[] { 1, 2, 3 }, EXAMPLE_KEY, CallLinkRootKey.generateAdminPasskey(), "", result -> {
@@ -304,7 +303,7 @@ public class CallLinksTest extends CallTestBase {
     @Test
     public void testUpdateRestrictionsSuccess() throws Exception {
         CallManager.Observer observer = mock();
-        CallManager callManager = CallManager.createCallManager(observer);
+        CallManager callManager = createCallManager(observer);
 
         CountDownLatch latch = new CountDownLatch(1);
         callManager.updateCallLinkRestrictions("sfu.example", new byte[] { 1, 2, 3 }, EXAMPLE_KEY, CallLinkRootKey.generateAdminPasskey(), CallLinkState.Restrictions.ADMIN_APPROVAL, result -> {
@@ -322,7 +321,7 @@ public class CallLinksTest extends CallTestBase {
     @Test
     public void testDeleteSuccessV0() throws Exception {
         CallManager.Observer observer = mock();
-        CallManager callManager = CallManager.createCallManager(observer);
+        CallManager callManager = createCallManager(observer);
 
         CountDownLatch latch = new CountDownLatch(1);
         callManager.deleteCallLink("sfu.example", new byte[] { 1, 2, 3 }, EXAMPLE_KEY, CallLinkRootKey.generateAdminPasskey(), result -> {
@@ -340,7 +339,7 @@ public class CallLinksTest extends CallTestBase {
     @Test
     public void testDeleteSuccessV1() throws Exception {
         CallManager.Observer observer = mock();
-        CallManager callManager = CallManager.createCallManager(observer);
+        CallManager callManager = createCallManager(observer);
 
         CountDownLatch latch = new CountDownLatch(1);
         callManager.deleteCallLink("sfu.example", new byte[] { 1, 2, 3 }, EXAMPLE_KEY_V1_VALID, CallLinkRootKey.generateAdminPasskey(), result -> {
@@ -358,7 +357,7 @@ public class CallLinksTest extends CallTestBase {
     @Test
     public void testPeekNoActiveCallV0() throws Exception {
         CallManager.Observer observer = mock();
-        CallManager callManager = CallManager.createCallManager(observer);
+        CallManager callManager = createCallManager(observer);
 
         CountDownLatch latch = new CountDownLatch(1);
         callManager.peekCallLinkCall("sfu.example", new byte[] { 1, 2, 3 }, EXAMPLE_KEY, result -> {
@@ -379,7 +378,7 @@ public class CallLinksTest extends CallTestBase {
     @Test
     public void testPeekNoActiveCallV1() throws Exception {
         CallManager.Observer observer = mock();
-        CallManager callManager = CallManager.createCallManager(observer);
+        CallManager callManager = createCallManager(observer);
 
         CountDownLatch latch = new CountDownLatch(1);
         callManager.peekCallLinkCall("sfu.example", new byte[] { 1, 2, 3 }, EXAMPLE_KEY_V1_VALID, result -> {
@@ -400,7 +399,7 @@ public class CallLinksTest extends CallTestBase {
     @Test
     public void testPeekExpiredLink() throws Exception {
         CallManager.Observer observer = mock();
-        CallManager callManager = CallManager.createCallManager(observer);
+        CallManager callManager = createCallManager(observer);
 
         CountDownLatch latch = new CountDownLatch(1);
         callManager.peekCallLinkCall("sfu.example", new byte[] { 1, 2, 3 }, EXAMPLE_KEY, result -> {
@@ -419,7 +418,7 @@ public class CallLinksTest extends CallTestBase {
     @Test
     public void testPeekInvalidLink() throws Exception {
         CallManager.Observer observer = mock();
-        CallManager callManager = CallManager.createCallManager(observer);
+        CallManager callManager = createCallManager(observer);
 
         CountDownLatch latch = new CountDownLatch(1);
         callManager.peekCallLinkCall("sfu.example", new byte[] { 1, 2, 3 }, EXAMPLE_KEY, result -> {
@@ -438,10 +437,10 @@ public class CallLinksTest extends CallTestBase {
     @Test
     public void testConnectWithNoResponse() throws Exception {
         CallManager.Observer observer = mock();
-        CallManager callManager = CallManager.createCallManager(observer);
+        CallManager callManager = createCallManager(observer);
 
         GroupCall.Observer callObserver = mock();
-        GroupCall call = callManager.createCallLinkCall("sfu.example", ENDORSEMENT_PUBLIC_KEY, new byte[] { 1, 2, 3 }, EXAMPLE_KEY, null, new byte[] {}, null, null, new AudioConfig(), null, callObserver);
+        GroupCall call = callManager.createCallLinkCall("sfu.example", ENDORSEMENT_PUBLIC_KEY, new byte[] { 1, 2, 3 }, EXAMPLE_KEY, null, new byte[] {}, null, null, null, callObserver);
         assertEquals(call.getKind(), GroupCall.Kind.CALL_LINK);
 
         call.connect();

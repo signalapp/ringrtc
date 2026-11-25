@@ -87,15 +87,9 @@ pub enum AndroidError {
     #[error("JNI: invalid serialized buffer.")]
     JniInvalidSerializedBuffer,
 
-    // Android Misc error codes
-    #[error("Creating JNI PeerConnection failed")]
-    CreateJniPeerConnection,
-    #[error("Extracting native PeerConnection failed")]
-    ExtractNativePeerConnection,
-    #[error("Creating JNI Connection failed")]
-    CreateJniConnection,
-
     // WebRTC / JNI C++ error codes
     #[error("Unable to create C++ JavaMediaStream")]
     CreateJavaMediaStream,
+    #[error("Null native audio track")]
+    NullNativeAudioTrack,
 }

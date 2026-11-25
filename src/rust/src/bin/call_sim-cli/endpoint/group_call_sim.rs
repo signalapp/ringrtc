@@ -110,7 +110,6 @@ impl CallEndpoint {
                     audio_levels_interval: Some(Duration::from_millis(200)),
                     dred_duration: 0,
                     svc_config: None,
-                    peer_connection_factory: Some(state.peer_connection_factory.clone()),
                     outgoing_audio_track: state.outgoing_audio_track.clone(),
                     outgoing_video_track: state.outgoing_video_track.clone(),
                     incoming_video_sink: Some(state.incoming_video_sink.clone()),

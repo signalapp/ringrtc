@@ -426,7 +426,7 @@ public class CallManager<CallType, CallManagerDelegateType>: CallManagerInterfac
         let interface = CallManagerInterface(delegate: self)
 
         // Create the RingRTC Call Manager itself.
-        guard let ringRtcCallManager = ringrtcCreateCallManager(interface.getWrapper(), self.httpClient.rtcClient) else {
+        guard let ringRtcCallManager = ringrtcCreateCallManager(interface.getWrapper(), self.httpClient.rtcClient, self.factory!.getOwnedNativeFactory()) else {
             fail("unable to create ringRtcCallManager")
         }
 
@@ -601,10 +601,7 @@ public class CallManager<CallType, CallManagerDelegateType>: CallManagerInterfac
 
         videoCaptureController.capturerDelegate = videoSource
 
-        // Create a call context object to hold on to some of
-        // the settings needed by the application when actually
-        // creating the connection.
-        let appCallContext = CallContext(iceServers: iceServers, hideIp: hideIp, audioSource: audioSource, audioTrack: audioTrack, videoSource: videoSource, videoTrack: videoTrack, videoCaptureController: videoCaptureController)
+        let appCallContext = CallContext(audioTrack: audioTrack, videoTrack: videoTrack, videoCaptureController: videoCaptureController)
 
         let callConfig = AppCallConfig(
             dataMode: dataMode.rawValue,
@@ -615,7 +612,14 @@ public class CallManager<CallType, CallManagerDelegateType>: CallManagerInterfac
             enableH265Decode: enableH265Decode && RTCVideoDecoderH264.isH265Supported(),
             statsIntervalSecs: AppOptionalUInt16(value: statsIntervalSecs ?? 0, valid: statsIntervalSecs != nil)
         )
-        let retPtr = ringrtcProceed(ringRtcCallManager, callId, appCallContext.getWrapper(), callConfig, audioLevelsIntervalMillis ?? 0)
+        
+        let appIceServerArray = makeAppIceServerArray(iceServers)
+        defer {
+            destroyAppIceServerArray(appIceServerArray)
+        }
+        
+        let retPtr = ringrtcProceed(ringRtcCallManager, callId, appCallContext.getWrapper(), callConfig, audioLevelsIntervalMillis ?? 0, hideIp, appIceServerArray, audioTrack.getOwnedNativeTrack(), videoTrack.getOwnedNativeTrack())
+        
         if retPtr == nil {
             throw CallManagerError.apiFailed(description: "proceed() function failure")
         }
@@ -1097,62 +1101,18 @@ public class CallManager<CallType, CallManagerDelegateType>: CallManagerInterfac
 
     // MARK: - Utility Observers
 
-    func onCreateConnection(pcObserverOwned: UnsafeMutableRawPointer?, deviceId: UInt32, appCallContext: CallContext, audioJitterBufferMaxPackets: Int32, audioJitterBufferMaxTargetDelayMs: Int32) -> (connection: Connection, pc: UnsafeMutableRawPointer?) {
-        Logger.debug("onCreateConnection")
-
-        // We create default configuration settings here as per
-        // Signal Messenger policies.
-
-        // Create the configuration.
-        let configuration = RTCConfiguration()
-
-        // Update the configuration with the provided Ice Servers.
-        configuration.iceServers = appCallContext.iceServers
-
-        // Initialize the configuration.
-        configuration.bundlePolicy = .maxBundle
-        configuration.rtcpMuxPolicy = .require
-        configuration.tcpCandidatePolicy = .disabled
-        configuration.continualGatheringPolicy = .gatherContinually
-
-        if appCallContext.hideIp {
-            configuration.iceTransportPolicy = .relay
-        }
-
-        configuration.audioJitterBufferMaxPackets = audioJitterBufferMaxPackets
-        configuration.audioJitterBufferMaxTargetDelayMs = audioJitterBufferMaxTargetDelayMs
-
-        // Create the default media constraints.
-        let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
-
-        Logger.debug("Create application connection object...")
-        let connection = Connection(pcObserverOwned: pcObserverOwned!,
-                                            factory: self.factory!,
-                                      configuration: configuration,
-                                        constraints: constraints)
-
-        let pc = connection.getRawPeerConnection()
-        // If pc is nil CallManager will handle it internally.
-
-        // We always negotiate for both audio and video streams, add
-        // them to the connection so WebRTC sets them up.
-
-        // Add an Audio Sender to the connection.
-        connection.createAudioSender(audioTrack: appCallContext.audioTrack)
-
-        // Add a Video Sender to the connection.
-        connection.createVideoSender(videoTrack: appCallContext.videoTrack)
-
-        return (connection, pc)
-    }
-
-    func onConnectMedia(remote: UnsafeRawPointer, appCallContext: CallContext, stream: RTCMediaStream) {
+    func onConnectMedia(remote: UnsafeRawPointer, appCallContext: CallContext, nativeStream: UnsafeMutableRawPointer) {
         Logger.debug("onConnectMedia")
+
+        let stream = self.factory!.mediaStream(fromNativeStream: nativeStream)
 
         guard stream.videoTracks.count > 0 else {
             failDebug("Missing video stream")
             return
         }
+
+        // Make sure we retain the media stream
+        appCallContext.remoteMediaStream = stream
 
         Task { @MainActor in
             Logger.debug("onConnectMedia - main async")
@@ -1445,4 +1405,58 @@ func allocatedAppByteSliceFromData(maybe_data: Data?) -> AppByteSlice {
         return allocatedAppByteSliceFromArray(maybe_bytes: nil)
     }
     return allocatedAppByteSliceFromArray(maybe_bytes: Array(data))
+}
+
+@available(iOSApplicationExtension, unavailable)
+fileprivate func makeAppIceServerArray(_ iceServers: [RTCIceServer]) -> AppIceServerArray {
+    let iceServerCount = iceServers.count
+    let serverArray = UnsafeMutablePointer<AppIceServer>.allocate(capacity: iceServers.count)
+    for i in 0..<iceServerCount {
+        serverArray[i].username = allocatedAppByteSliceFromString(maybe_string: iceServers[i].username)
+        serverArray[i].password = allocatedAppByteSliceFromString(maybe_string: iceServers[i].credential)
+        serverArray[i].hostname = allocatedAppByteSliceFromString(maybe_string: iceServers[i].hostname)
+        let urlStringCount = iceServers[i].urlStrings.count
+        if urlStringCount > 0 {
+            let urls = iceServers[i].urlStrings
+            let urlArray = UnsafeMutablePointer<AppByteSlice>.allocate(capacity: urlStringCount)
+            for j in 0..<urlStringCount {
+                urlArray[j] = allocatedAppByteSliceFromString(maybe_string: urls[j])
+            }
+            serverArray[i].urls = AppByteSliceArray(slices: urlArray, count: urlStringCount)
+        } else {
+            serverArray[i].urls = AppByteSliceArray(slices: nil, count: 0)
+        }
+    }
+    return AppIceServerArray(iceServers: serverArray, count: iceServerCount)
+}
+
+@available(iOSApplicationExtension, unavailable)
+fileprivate func destroyAppIceServerArray(_ appIceServers: AppIceServerArray) {
+    guard let iceServers = appIceServers.iceServers else {
+        return
+    }
+
+    for i in 0..<appIceServers.count {
+        let iceServer = iceServers[i]
+        if iceServer.username.bytes != nil {
+            iceServer.username.bytes.deallocate()
+        }
+        if iceServer.password.bytes != nil {
+            iceServer.password.bytes.deallocate()
+        }
+        if iceServer.hostname.bytes != nil {
+            iceServer.hostname.bytes.deallocate()
+        }
+        if let slices = iceServer.urls.slices {
+            for j in 0..<iceServer.urls.count {
+                let url = slices[j]
+                if url.bytes != nil {
+                    url.bytes.deallocate()
+                }
+            }
+            slices.deallocate()
+        }
+    }
+
+    iceServers.deallocate()
 }

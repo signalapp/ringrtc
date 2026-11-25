@@ -14,6 +14,7 @@ use crate::{
     core::{
         call_manager,
         call_manager::{CallManager, CreateCallLinkCallParams, CreateGroupCallParams, SvcConfig},
+        endpoint::{IceConfig, LocalMedia},
         group_call, signaling,
         util::{ptr_as_box, ptr_as_mut},
     },
@@ -30,7 +31,8 @@ use crate::{
     protobuf, webrtc,
     webrtc::{
         media,
-        peer_connection_factory::{self as pcf, PeerConnectionFactory},
+        media::{RffiAudioTrack, RffiVideoTrack},
+        peer_connection_factory::{IceServers, PeerConnectionFactory},
     },
 };
 
@@ -38,9 +40,13 @@ use crate::{
 pub type IosCallManager = CallManager<IosPlatform>;
 
 /// Creates a new IosCallManager object.
-pub fn create(app_interface: AppInterface, http_client: http::ios::Client) -> Result<*mut c_void> {
+pub fn create(
+    app_interface: AppInterface,
+    http_client: http::ios::Client,
+    peer_connection_factory: PeerConnectionFactory,
+) -> Result<*mut c_void> {
     let platform = IosPlatform::new(app_interface);
-    let call_manager = IosCallManager::new(platform, http_client)?;
+    let call_manager = IosCallManager::new(platform, http_client, peer_connection_factory, None)?;
     let call_manager_box = Box::new(call_manager);
     Ok(Box::into_raw(call_manager_box) as *mut c_void)
 }
@@ -75,20 +81,50 @@ pub fn call(
 }
 
 /// Application notification to proceed with a new call
+#[allow(clippy::too_many_arguments)]
 pub fn proceed(
     call_manager: *mut IosCallManager,
     call_id: u64,
     app_call_context: AppCallContext,
     call_config: CallConfig,
     audio_levels_interval: Option<Duration>,
+    hide_ip: bool,
+    ice_servers: IceServers,
+    native_audio_track: webrtc::Arc<RffiAudioTrack>,
+    native_video_track: webrtc::Arc<RffiVideoTrack>,
 ) -> Result<()> {
     let call_manager = unsafe { ptr_as_mut(call_manager)? };
+
+    let peer_connection_factory_rffi = call_manager
+        .endpoint()
+        .direct_call_peer_connection_factory()
+        .rffi()
+        .clone();
+
+    let local_media = LocalMedia {
+        outgoing_audio_track: media::AudioTrack::new(
+            native_audio_track,
+            Some(peer_connection_factory_rffi.clone()),
+        ),
+        outgoing_video_track: Some(media::VideoTrack::new(
+            native_video_track,
+            Some(peer_connection_factory_rffi),
+        )),
+    };
+    let ice_config = IceConfig {
+        hide_ip,
+        ice_servers,
+    };
+
     let call_id = CallId::from(call_id);
     call_manager.proceed(
         call_id,
         Arc::new(app_call_context),
         call_config,
         audio_levels_interval,
+        local_media,
+        ice_config,
+        None,
     );
     Ok(())
 }
@@ -330,15 +366,6 @@ pub fn accept_call(call_manager: *mut IosCallManager, call_id: u64) -> Result<()
     Ok(())
 }
 
-/// CMI request for the active Connection object
-pub fn get_active_connection(call_manager: *mut IosCallManager) -> Result<*mut c_void> {
-    let call_manager = unsafe { ptr_as_mut(call_manager)? };
-    let connection = call_manager.active_connection()?;
-    let app_connection = connection.app_connection()?;
-
-    Ok(app_connection.object)
-}
-
 /// CMI request for the active CallContext object
 pub fn get_active_call_context(call_manager: *mut IosCallManager) -> Result<*mut c_void> {
     let call_manager = unsafe { ptr_as_mut(call_manager)? };
@@ -411,27 +438,26 @@ pub fn create_group_call_client(
     audio_levels_interval: Option<Duration>,
     dred_duration: u8,
     svc_config: Option<SvcConfig>,
-    native_peer_connection_factory: webrtc::ptr::OwnedRc<pcf::RffiPeerConnectionFactoryInterface>,
-    native_audio_track: webrtc::ptr::OwnedRc<media::RffiAudioTrack>,
-    native_video_track: webrtc::ptr::OwnedRc<media::RffiVideoTrack>,
+    native_audio_track: webrtc::Arc<media::RffiAudioTrack>,
+    native_video_track: webrtc::Arc<media::RffiVideoTrack>,
 ) -> Result<group_call::ClientId> {
-    let peer_connection_factory = unsafe {
-        PeerConnectionFactory::from_native_factory(webrtc::Arc::from_owned(
-            native_peer_connection_factory,
-        ))
-    };
+    let call_manager = unsafe { ptr_as_mut(call_manager)? };
+
+    let peer_connection_factory_rffi = call_manager
+        .endpoint()
+        .group_call_peer_connection_factory()
+        .rffi();
 
     let outgoing_audio_track = media::AudioTrack::new(
-        webrtc::Arc::from_owned(native_audio_track),
-        Some(peer_connection_factory.rffi().clone()),
+        native_audio_track,
+        Some(peer_connection_factory_rffi.clone()),
     );
 
     let outgoing_video_track = media::VideoTrack::new(
-        webrtc::Arc::from_owned(native_video_track),
-        Some(peer_connection_factory.rffi().clone()),
+        native_video_track,
+        Some(peer_connection_factory_rffi.clone()),
     );
 
-    let call_manager = unsafe { ptr_as_mut(call_manager)? };
     call_manager.create_group_call_client(CreateGroupCallParams {
         group_id,
         sfu_url,
@@ -439,7 +465,6 @@ pub fn create_group_call_client(
         audio_levels_interval,
         dred_duration,
         svc_config,
-        peer_connection_factory: Some(peer_connection_factory),
         outgoing_audio_track,
         outgoing_video_track,
         incoming_video_sink: None,
@@ -458,27 +483,26 @@ pub fn create_call_link_call_client(
     audio_levels_interval: Option<Duration>,
     dred_duration: u8,
     svc_config: Option<SvcConfig>,
-    native_peer_connection_factory: webrtc::ptr::OwnedRc<pcf::RffiPeerConnectionFactoryInterface>,
-    native_audio_track: webrtc::ptr::OwnedRc<media::RffiAudioTrack>,
-    native_video_track: webrtc::ptr::OwnedRc<media::RffiVideoTrack>,
+    native_audio_track: webrtc::Arc<media::RffiAudioTrack>,
+    native_video_track: webrtc::Arc<media::RffiVideoTrack>,
 ) -> Result<group_call::ClientId> {
-    let peer_connection_factory = unsafe {
-        PeerConnectionFactory::from_native_factory(webrtc::Arc::from_owned(
-            native_peer_connection_factory,
-        ))
-    };
+    let call_manager = unsafe { ptr_as_mut(call_manager)? };
+
+    let peer_connection_factory_rffi = call_manager
+        .endpoint()
+        .group_call_peer_connection_factory()
+        .rffi();
 
     let outgoing_audio_track = media::AudioTrack::new(
-        webrtc::Arc::from_owned(native_audio_track),
-        Some(peer_connection_factory.rffi().clone()),
+        native_audio_track,
+        Some(peer_connection_factory_rffi.clone()),
     );
 
     let outgoing_video_track = media::VideoTrack::new(
-        webrtc::Arc::from_owned(native_video_track),
-        Some(peer_connection_factory.rffi().clone()),
+        native_video_track,
+        Some(peer_connection_factory_rffi.clone()),
     );
 
-    let call_manager = unsafe { ptr_as_mut(call_manager)? };
     call_manager.create_call_link_call_client(CreateCallLinkCallParams {
         sfu_url,
         endorsement_public_key: &endorsement_public_key,
@@ -489,7 +513,6 @@ pub fn create_call_link_call_client(
         audio_levels_interval,
         dred_duration,
         svc_config,
-        peer_connection_factory: Some(peer_connection_factory),
         outgoing_audio_track,
         outgoing_video_track,
         incoming_video_sink: None,

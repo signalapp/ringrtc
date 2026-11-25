@@ -17,7 +17,11 @@ use ringrtc::{
         actor::{Actor, Stopper},
         units::DataRate,
     },
-    core::{call_manager::CallManager, group_call, signaling},
+    core::{
+        call_manager::CallManager,
+        endpoint::{IceConfig, LocalMedia},
+        group_call, signaling,
+    },
     lite::{
         http,
         sfu::{DemuxId, UserId},
@@ -36,7 +40,7 @@ use ringrtc::{
         media::{VideoFrame, VideoPixelFormat, VideoSink, VideoSource},
         network::NetworkInterfaceType,
         peer_connection::AudioLevel,
-        peer_connection_factory::{self as pcf, IceServer, PeerConnectionFactory},
+        peer_connection_factory::{self as pcf, IceServer, IceServers, PeerConnectionFactory},
         peer_connection_observer::NetworkRoute,
     },
 };
@@ -222,7 +226,10 @@ struct CallEndpointState {
     router: Router,
     // How we control calls
     call_manager: CallManager<NativePlatform>,
-    call_context: NativeCallContext,
+    // Media used for every call
+    local_media: LocalMedia,
+    ice_config: IceConfig,
+    incoming_video_sink: Box<dyn VideoSink>,
 
     // Keep a copy around to be able to schedule video frames
     actor: Actor<Self>,
@@ -292,26 +299,27 @@ impl CallEndpoint {
                     let group_handler = Box::new(endpoint);
 
                     let platform = NativePlatform::new(
-                        pcf.clone(),
                         signaling_sender,
                         should_assume_messages_sent,
                         state_handler,
                         group_handler,
                     );
-                    let call_manager = CallManager::new(platform, http_client)?;
 
-                    // And a CallContext.  We'll use the same context for each call.
+                    // And the media.  We'll use the same media for each call.
                     let outgoing_audio_track = pcf.create_outgoing_audio_track()?;
                     let outgoing_video_source = pcf.create_outgoing_video_source()?;
                     let outgoing_video_track =
                         pcf.create_outgoing_video_track(&outgoing_video_source)?;
-                    let call_context = NativeCallContext::new(
-                        hide_ip,
-                        vec![ice_server],
+                    let local_media = LocalMedia {
                         outgoing_audio_track,
-                        outgoing_video_track,
-                        incoming_video_sink,
-                    );
+                        outgoing_video_track: Some(outgoing_video_track),
+                    };
+                    let ice_config = IceConfig {
+                        hide_ip,
+                        ice_servers: IceServers::new(vec![ice_server]),
+                    };
+
+                    let call_manager = CallManager::new(platform, http_client, pcf, None)?;
 
                     Ok(CallEndpointState {
                         peer_id,
@@ -322,7 +330,9 @@ impl CallEndpoint {
                         network,
                         router,
                         call_manager,
-                        call_context,
+                        local_media,
+                        ice_config,
+                        incoming_video_sink,
 
                         actor,
                         outgoing_video_source,
@@ -592,9 +602,12 @@ impl CallStateHandler for CallEndpoint {
             {
                 state.call_manager.proceed(
                     call_id,
-                    state.call_context.clone(),
+                    NativeCallContext,
                     state.call_config.clone(),
                     None,
+                    state.local_media.clone(),
+                    state.ice_config.clone(),
+                    Some(state.incoming_video_sink.clone()),
                 );
             }
         });

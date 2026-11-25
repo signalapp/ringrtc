@@ -43,8 +43,6 @@ pub enum RingRtcError {
     ActiveMediaStreamAlreadySet(DeviceId),
     #[error("Pending incoming call is already set, remote_device: {0}")]
     PendingCallAlreadySet(DeviceId),
-    #[error("Application Connection is already set, remote_device: {0}")]
-    AppConnectionAlreadySet(DeviceId),
     #[error("Application Call Context is already set, call_id: {0}")]
     AppCallContextAlreadySet(CallId),
     #[error("Client already exists for call")]

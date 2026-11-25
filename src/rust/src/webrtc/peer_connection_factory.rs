@@ -8,8 +8,14 @@
 #[cfg(feature = "native")]
 use std::ffi::c_void;
 #[cfg(feature = "native")]
-use std::sync::{Arc, Mutex};
-use std::{ffi::CString, fmt::Formatter, os::raw::c_char};
+use std::sync::Mutex;
+use std::{
+    ffi::CString,
+    fmt::{Debug, Formatter},
+    ops::Deref,
+    os::raw::c_char,
+    sync::Arc,
+};
 
 #[cfg(feature = "native")]
 use anyhow::anyhow;
@@ -27,7 +33,7 @@ use crate::webrtc::injectable_network::InjectableNetwork;
 use crate::webrtc::sim::peer_connection_factory as pcf;
 use crate::{
     common::Result,
-    core::util::truncate_for_logging,
+    core::util::{redact_string, truncate_for_logging},
     error::RingRtcError,
     webrtc,
     webrtc::{
@@ -53,7 +59,23 @@ pub enum RffiPeerConnectionKind {
     GroupCall,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default, Debug)]
+pub struct IceServers(Arc<Vec<IceServer>>);
+
+impl IceServers {
+    pub fn new(ice_servers: Vec<IceServer>) -> Self {
+        Self(Arc::new(ice_servers))
+    }
+}
+
+impl Deref for IceServers {
+    type Target = Vec<IceServer>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[derive(Clone)]
 pub struct IceServer {
     username: CString,
     password: CString,
@@ -66,6 +88,18 @@ pub struct IceServer {
 
 unsafe impl Send for IceServer {}
 unsafe impl Sync for IceServer {}
+
+impl Debug for IceServer {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        let hostname = redact_string(self.hostname.to_string_lossy());
+        write!(f, "IceServer {{ hostname: {hostname}, urls: {{")?;
+        for url in &self._urls {
+            let redacted_url = redact_string(url.to_string_lossy());
+            write!(f, " {redacted_url}")?;
+        }
+        write!(f, "}}}}")
+    }
+}
 
 impl IceServer {
     pub fn new(username: String, password: String, hostname: String, urls_in: Vec<String>) -> Self {
@@ -437,7 +471,7 @@ impl PeerConnectionFactory {
         kind: RffiPeerConnectionKind,
         audio_jitter_buffer_config: &AudioJitterBufferConfig,
         audio_rtcp_report_interval_ms: i32,
-        ice_servers: &[IceServer],
+        ice_servers: &IceServers,
         outgoing_audio_track: AudioTrack,
         outgoing_video_track: Option<VideoTrack>,
     ) -> Result<PeerConnection> {
@@ -445,11 +479,10 @@ impl PeerConnectionFactory {
             "PeerConnectionFactory::create_peer_connection() {:?}",
             self.rffi
         );
-        // Unlike on Android (see call_manager::create_peer_connection)
-        // and iOS (see IosPlatform::create_connection),
-        // the RffiPeerConnectionObserver is *not* passed as owned
-        // by Rust_createPeerConnection, so we need to keep it alive
-        // for as long as the native PeerConnection is alive.
+
+        // The RffiPeerConnectionObserver is *not* passed as owned by
+        // Rust_createPeerConnection, so we need to keep it alive for as long as
+        // the native PeerConnection is alive.
         // We do this by passing a webrtc::ptr::Unique<RffiPeerConnectionObserver> to
         // the Rust-level PeerConnection and let it own it.
         let pc_observer_rffi = pc_observer.into_rffi();

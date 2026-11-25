@@ -9,7 +9,7 @@ use std::{borrow::Cow, convert::TryFrom, panic, sync::Arc, time::Duration};
 
 use jni::{
     Env, jni_sig, jni_str,
-    objects::{JByteArray, JClass, JObject, JString},
+    objects::{JByteArray, JObject, JString},
     signature::FieldSignature,
     sys::{jbyte, jint, jlong, jobject},
 };
@@ -21,12 +21,11 @@ use crate::{
         android_platform::{AndroidCallContext, AndroidPlatform},
         error::AndroidError,
         logging::init_logging,
-        webrtc_peer_connection_factory::*,
     },
     common::{CallConfig, CallId, CallMediaType, DataMode, DeviceId, Result},
     core::{
         call_manager::{CallManager, CreateCallLinkCallParams, CreateGroupCallParams, SvcConfig},
-        connection::Connection,
+        endpoint::{IceConfig, LocalMedia},
         group_call, signaling,
         util::{ptr_as_box, ptr_as_mut},
     },
@@ -41,9 +40,8 @@ use crate::{
     },
     webrtc::{
         self, media,
-        peer_connection::PeerConnection,
-        peer_connection_factory::{self as pcf, PeerConnectionFactory},
-        peer_connection_observer::PeerConnectionObserver,
+        media::{RffiAudioTrack, RffiVideoTrack},
+        peer_connection_factory::{self as pcf, IceServers, PeerConnectionFactory},
     },
 };
 
@@ -80,82 +78,45 @@ pub fn initialize(env: &mut Env) -> Result<()> {
 }
 
 /// Creates a new AndroidCallManager object.
-pub fn create_call_manager(env: &mut Env, jni_call_manager: JObject) -> Result<jlong> {
+pub fn create_call_manager(
+    env: &mut Env,
+    jni_call_manager: JObject,
+    direct_pcf_borrowed_rc: jlong,
+    group_pcf_borrowed_rc: jlong,
+) -> Result<jlong> {
     let platform = AndroidPlatform::new(env, env.new_global_ref(jni_call_manager)?)?;
 
     let http_client = http::DelegatingClient::new(platform.try_clone()?);
 
-    let call_manager = AndroidCallManager::new(platform, http_client)?;
+    let direct_call_peer_connection_factory = unsafe {
+        PeerConnectionFactory::from_native_factory(webrtc::Arc::from_borrowed(
+            webrtc::ptr::BorrowedRc::from_ptr(
+                direct_pcf_borrowed_rc as *const pcf::RffiPeerConnectionFactoryInterface,
+            ),
+        ))
+    };
+
+    let group_call_peer_connection_factory = if group_pcf_borrowed_rc != 0 {
+        unsafe {
+            Some(PeerConnectionFactory::from_native_factory(
+                webrtc::Arc::from_borrowed(webrtc::ptr::BorrowedRc::from_ptr(
+                    group_pcf_borrowed_rc as *const pcf::RffiPeerConnectionFactoryInterface,
+                )),
+            ))
+        }
+    } else {
+        None
+    };
+
+    let call_manager = AndroidCallManager::new(
+        platform,
+        http_client,
+        direct_call_peer_connection_factory,
+        group_call_peer_connection_factory,
+    )?;
 
     let call_manager_box = Box::new(call_manager);
     Ok(Box::into_raw(call_manager_box) as jlong)
-}
-
-/// Create a org.webrtc.PeerConnection object
-pub fn create_peer_connection(
-    env: &mut Env,
-    peer_connection_factory: jlong,
-    mut native_connection: webrtc::ptr::Borrowed<Connection<AndroidPlatform>>,
-    jni_rtc_config: JObject,
-    jni_media_constraints: JObject,
-) -> Result<jlong> {
-    let connection = unsafe { native_connection.as_mut() }.ok_or_else(|| {
-        RingRtcError::NullPointer(
-            "create_peer_connection".to_owned(),
-            "native_connection".to_owned(),
-        )
-    })?;
-
-    let connection_ptr = connection.get_connection_ptr()?;
-
-    // native_connection is an un-boxed Connection<AndroidPlatform> on the heap.
-    // pass ownership of it to the PeerConnectionObserver.
-    let pc_observer = PeerConnectionObserver::new(
-        connection_ptr,
-        false, /* enable_frame_encryption */
-        false, /* enable_video_frame_event */
-        false, /* enable_video_frame_content */
-    )?;
-
-    // construct JNI OwnedPeerConnection object
-    let jni_owned_pc = unsafe {
-        Java_org_webrtc_PeerConnectionFactory_nativeCreatePeerConnection(
-            jni::EnvUnowned::from_raw(env.get_raw()),
-            JClass::default(),
-            peer_connection_factory,
-            jni_rtc_config,
-            jni_media_constraints,
-            pc_observer.into_rffi().into_owned().as_ptr() as jlong,
-            JObject::null(),
-        )
-    };
-    debug!("jni_owned_pc: {}", jni_owned_pc);
-
-    if jni_owned_pc == 0 {
-        return Err(AndroidError::CreateJniPeerConnection.into());
-    }
-
-    let rffi_pc = unsafe {
-        webrtc::Arc::from_borrowed(Rust_borrowPeerConnectionFromJniOwnedPeerConnection(
-            jni_owned_pc,
-        ))
-    };
-    if rffi_pc.is_null() {
-        return Err(AndroidError::ExtractNativePeerConnection.into());
-    }
-
-    // Note: We have to make sure the PeerConnectionFactory outlives this PC because we're not getting
-    // any help from the type system when passing in a None for the PeerConnectionFactory here.
-    // We can't "webrtc::Arc::from_borrowed(peer_connection_factory)" here because
-    // peer_connection_factory is actually an OwnedFactoryAndThreads, not a PeerConnectionFactory.
-    // We'd need to unwrap it with something like Rust_borrowPeerConnectionFromJniOwnedPeerConnection.
-    let peer_connection = PeerConnection::new(rffi_pc, None, None);
-
-    connection.set_peer_connection(peer_connection)?;
-
-    debug!("connection: {:?}", connection);
-
-    Ok(jni_owned_pc)
 }
 
 /// Application notification updating the current user's UUID
@@ -210,6 +171,7 @@ pub fn call(
 }
 
 /// Application notification to proceed with a new call
+#[allow(clippy::too_many_arguments)]
 pub fn proceed(
     env: &Env,
     call_manager: *mut AndroidCallManager,
@@ -217,18 +179,61 @@ pub fn proceed(
     jni_call_context: JObject,
     call_config: CallConfig,
     audio_levels_interval: Option<Duration>,
+    hide_ip: bool,
+    ice_servers: IceServers,
+    audio_track_borrowed_rc: *mut RffiAudioTrack,
+    video_track_borrowed_rc: *mut RffiVideoTrack,
 ) -> Result<()> {
     let call_manager = unsafe { ptr_as_mut(call_manager)? };
     let call_id = CallId::from(call_id);
     let platform = call_manager.platform()?.try_clone()?;
     let android_call_context =
         AndroidCallContext::new(platform, env.new_global_ref(jni_call_context)?);
-
+    if audio_track_borrowed_rc.is_null() {
+        return Err(AndroidError::NullNativeAudioTrack.into());
+    }
+    let peer_connection_factory_rffi = call_manager
+        .endpoint()
+        .direct_call_peer_connection_factory()
+        .rffi()
+        .clone();
+    // Safety: the Java CallContext owns both tracks and outlives this call.
+    // `from_borrowed` takes RingRTC's own reference; Java keeps its own.
+    // The video track is absent when the camera has no capturer.
+    let outgoing_audio_track = media::AudioTrack::new(
+        unsafe {
+            webrtc::Arc::from_borrowed(webrtc::ptr::BorrowedRc::from_ptr(audio_track_borrowed_rc))
+        },
+        Some(peer_connection_factory_rffi.clone()),
+    );
+    let outgoing_video_track = if video_track_borrowed_rc.is_null() {
+        None
+    } else {
+        Some(media::VideoTrack::new(
+            unsafe {
+                webrtc::Arc::from_borrowed(webrtc::ptr::BorrowedRc::from_ptr(
+                    video_track_borrowed_rc,
+                ))
+            },
+            Some(peer_connection_factory_rffi),
+        ))
+    };
+    let local_media = LocalMedia {
+        outgoing_audio_track,
+        outgoing_video_track,
+    };
+    let ice_config = IceConfig {
+        hide_ip,
+        ice_servers,
+    };
     call_manager.proceed(
         call_id,
         android_call_context,
         call_config,
         audio_levels_interval,
+        local_media,
+        ice_config,
+        None,
     );
     Ok(())
 }
@@ -522,15 +527,6 @@ pub fn accept_call(call_manager: *mut AndroidCallManager, call_id: jlong) -> Res
     let call_manager = unsafe { ptr_as_mut(call_manager)? };
     call_manager.accept_call(call_id);
     Ok(())
-}
-
-/// CMI request to get the active Connection object (a raw jobject pointing to the Global ref)
-pub fn get_active_connection(call_manager: *mut AndroidCallManager) -> Result<jobject> {
-    let call_manager = unsafe { ptr_as_mut(call_manager)? };
-    let connection = call_manager.active_connection()?;
-    let android_connection = connection.app_connection()?;
-
-    Ok(android_connection.to_jni().as_raw())
 }
 
 /// CMI request to get the active CallContext object (a raw jobject pointing to the Global ref)
@@ -866,7 +862,6 @@ pub fn create_group_call_client(
     audio_levels_interval_millis: jint,
     dred_duration: jbyte,
     svc_config: JObject,
-    native_pcf_borrowed_rc: jlong,
     native_audio_track_borrowed_rc: jlong,
     native_video_track_borrowed_rc: jlong,
 ) -> Result<group_call::ClientId> {
@@ -874,13 +869,9 @@ pub fn create_group_call_client(
     let sfu_url = sfu_url.try_to_string(env)?;
     let hkdf_extra_info = env.convert_byte_array(hkdf_extra_info)?;
 
-    let peer_connection_factory = unsafe {
-        PeerConnectionFactory::from_native_factory(webrtc::Arc::from_borrowed(
-            webrtc::ptr::BorrowedRc::from_ptr(
-                native_pcf_borrowed_rc as *const pcf::RffiPeerConnectionFactoryInterface,
-            ),
-        ))
-    };
+    let call_manager = unsafe { ptr_as_mut(call_manager)? };
+
+    let peer_connection_factory = call_manager.endpoint().group_call_peer_connection_factory();
 
     // This is safe because the track given to us should still be alive.
     let outgoing_audio_track = media::AudioTrack::new(
@@ -910,7 +901,6 @@ pub fn create_group_call_client(
 
     let svc_config = jobject_to_svc_config(env, svc_config)?;
 
-    let call_manager = unsafe { ptr_as_mut(call_manager)? };
     call_manager.create_group_call_client(CreateGroupCallParams {
         group_id,
         sfu_url,
@@ -918,7 +908,6 @@ pub fn create_group_call_client(
         audio_levels_interval,
         dred_duration: dred_duration as u8,
         svc_config,
-        peer_connection_factory: Some(peer_connection_factory),
         outgoing_audio_track,
         outgoing_video_track,
         incoming_video_sink: None,
@@ -938,7 +927,6 @@ pub fn create_call_link_call_client(
     audio_levels_interval_millis: jint,
     dred_duration: jbyte,
     svc_config: JObject,
-    native_pcf_borrowed_rc: jlong,
     native_audio_track_borrowed_rc: jlong,
     native_video_track_borrowed_rc: jlong,
 ) -> Result<group_call::ClientId> {
@@ -954,13 +942,9 @@ pub fn create_call_link_call_client(
     };
     let hkdf_extra_info = env.convert_byte_array(hkdf_extra_info)?;
 
-    let peer_connection_factory = unsafe {
-        PeerConnectionFactory::from_native_factory(webrtc::Arc::from_borrowed(
-            webrtc::ptr::BorrowedRc::from_ptr(
-                native_pcf_borrowed_rc as *const pcf::RffiPeerConnectionFactoryInterface,
-            ),
-        ))
-    };
+    let call_manager = unsafe { ptr_as_mut(call_manager)? };
+
+    let peer_connection_factory = call_manager.endpoint().group_call_peer_connection_factory();
 
     // This is safe because the track given to us should still be alive.
     let outgoing_audio_track = media::AudioTrack::new(
@@ -990,7 +974,6 @@ pub fn create_call_link_call_client(
 
     let svc_config = jobject_to_svc_config(env, svc_config)?;
 
-    let call_manager = unsafe { ptr_as_mut(call_manager)? };
     call_manager.create_call_link_call_client(CreateCallLinkCallParams {
         sfu_url,
         endorsement_public_key: &endorsement_public_key,
@@ -1001,7 +984,6 @@ pub fn create_call_link_call_client(
         audio_levels_interval,
         dred_duration: dred_duration as u8,
         svc_config,
-        peer_connection_factory: Some(peer_connection_factory),
         outgoing_audio_track,
         outgoing_video_track,
         incoming_video_sink: None,

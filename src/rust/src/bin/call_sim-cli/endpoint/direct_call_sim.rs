@@ -6,6 +6,7 @@
 use log::*;
 use ringrtc::{
     common::{CallConfig, CallId, Result},
+    core::endpoint::{IceConfig, LocalMedia},
     native::{CallState, CallStateHandler, NativeCallContext},
     webrtc::{peer_connection::AudioLevel, peer_connection_observer::NetworkRoute},
 };
@@ -15,14 +16,16 @@ use super::CallEndpoint;
 /// Metadata for 1:1 Calls
 #[derive(Clone)]
 pub struct DirectCall {
-    call_context: NativeCallContext,
+    local_media: LocalMedia,
+    ice_config: IceConfig,
     call_config: CallConfig,
 }
 
 impl DirectCall {
-    pub fn new(call_context: NativeCallContext, call_config: CallConfig) -> Self {
+    pub fn new(local_media: LocalMedia, ice_config: IceConfig, call_config: CallConfig) -> Self {
         Self {
-            call_context,
+            local_media,
+            ice_config,
             call_config,
         }
     }
@@ -47,11 +50,15 @@ impl CallStateHandler for CallEndpoint {
             if let CallState::Incoming(_call_media_type) | CallState::Outgoing(_call_media_type) =
                 call_state
             {
+                let direct_call = state.direct_call.as_ref().unwrap();
                 state.call_manager.proceed(
                     call_id,
-                    state.direct_call.as_ref().unwrap().call_context.clone(),
-                    state.direct_call.as_ref().unwrap().call_config.clone(),
+                    NativeCallContext,
+                    direct_call.call_config.clone(),
                     None,
+                    direct_call.local_media.clone(),
+                    direct_call.ice_config.clone(),
+                    Some(state.incoming_video_sink.clone()),
                 );
             } else if let CallState::Ringing = call_state {
                 if let Some(ringing_sender) = &state.event_sync.ringing {

@@ -12,20 +12,20 @@ use std::time::Duration;
 
 use anyhow::Result;
 use jni::{
-    EnvUnowned, jni_sig, jni_str,
+    Env, EnvUnowned, JValueOwned, jni_sig, jni_str,
     objects::{JByteArray, JClass, JObject, JString},
     signature::FieldSignature,
     sys::{jboolean, jbyte, jint, jlong, jobject},
 };
 
 use crate::{
-    android::{
-        android_platform::AndroidPlatform, call_manager, call_manager::AndroidCallManager,
-        error::ThrowCallException,
-    },
+    android::{call_manager, call_manager::AndroidCallManager, error::ThrowCallException},
     common::{CallConfig, CallMediaType, DataMode, DeviceId},
-    core::{connection::Connection, group_call, signaling},
-    webrtc,
+    core::{group_call, signaling},
+    webrtc::{
+        media::{RffiAudioTrack, RffiVideoTrack},
+        peer_connection_factory::{IceServer, IceServers},
+    },
 };
 
 #[unsafe(no_mangle)]
@@ -56,32 +56,16 @@ pub unsafe extern "C" fn Java_org_signal_ringrtc_CallManager_ringrtcCreateCallMa
     mut unowned_env: EnvUnowned,
     _class: JClass,
     jni_call_manager: JObject,
-) -> jlong {
-    unowned_env
-        .with_env(|env| -> Result<_> { call_manager::create_call_manager(env, jni_call_manager) })
-        .resolve::<ThrowCallException>()
-}
-
-#[unsafe(no_mangle)]
-#[allow(non_snake_case)]
-pub unsafe extern "C" fn Java_org_signal_ringrtc_CallManager_ringrtcCreatePeerConnection(
-    mut unowned_env: EnvUnowned,
-    _object: JObject,
-    peer_connection_factory: jlong,
-    native_connection_borrowed: jlong,
-    jni_rtc_config: JObject,
-    jni_media_constraints: JObject,
+    direct_pcf_borrowed_rc: jlong,
+    group_pcf_borrowed_rc: jlong,
 ) -> jlong {
     unowned_env
         .with_env(|env| -> Result<_> {
-            call_manager::create_peer_connection(
+            call_manager::create_call_manager(
                 env,
-                peer_connection_factory,
-                webrtc::ptr::Borrowed::from_ptr(
-                    native_connection_borrowed as *mut Connection<AndroidPlatform>,
-                ),
-                jni_rtc_config,
-                jni_media_constraints,
+                jni_call_manager,
+                direct_pcf_borrowed_rc,
+                group_pcf_borrowed_rc,
             )
         })
         .resolve::<ThrowCallException>()
@@ -158,6 +142,10 @@ pub unsafe extern "C" fn Java_org_signal_ringrtc_CallManager_ringrtcProceed(
     jni_call_context: JObject,
     jni_call_config: JObject,
     audio_levels_interval_millis: jint,
+    hide_ip: jboolean,
+    jni_ice_servers: JObject,
+    audio_track: jlong,
+    video_track: jlong,
 ) {
     let audio_levels_interval = if audio_levels_interval_millis <= 0 {
         None
@@ -217,6 +205,8 @@ pub unsafe extern "C" fn Java_org_signal_ringrtc_CallManager_ringrtcProceed(
                 call_config = call_config.with_stats_interval_secs(secs);
             }
 
+            let ice_servers = jobject_to_ice_servers(env, jni_ice_servers)?.unwrap_or_default();
+
             call_manager::proceed(
                 env,
                 call_manager as *mut AndroidCallManager,
@@ -224,6 +214,10 @@ pub unsafe extern "C" fn Java_org_signal_ringrtc_CallManager_ringrtcProceed(
                 jni_call_context,
                 call_config,
                 audio_levels_interval,
+                hide_ip,
+                ice_servers,
+                audio_track as *mut RffiAudioTrack,
+                video_track as *mut RffiVideoTrack,
             )
         })
         .resolve::<ThrowCallException>();
@@ -514,20 +508,6 @@ pub unsafe extern "C" fn Java_org_signal_ringrtc_CallManager_ringrtcAcceptCall(
             call_manager::accept_call(call_manager as *mut AndroidCallManager, call_id)
         })
         .resolve::<ThrowCallException>();
-}
-
-#[unsafe(no_mangle)]
-#[allow(non_snake_case)]
-pub unsafe extern "C" fn Java_org_signal_ringrtc_CallManager_ringrtcGetActiveConnection(
-    mut unowned_env: EnvUnowned,
-    _object: JObject,
-    call_manager: jlong,
-) -> jobject {
-    unowned_env
-        .with_env(|_env| -> Result<_> {
-            call_manager::get_active_connection(call_manager as *mut AndroidCallManager)
-        })
-        .resolve::<ThrowCallException>()
 }
 
 #[unsafe(no_mangle)]
@@ -844,7 +824,6 @@ pub unsafe extern "C" fn Java_org_signal_ringrtc_GroupCall_ringrtcCreateGroupCal
     audio_levels_interval_millis: jint,
     dred_duration: jbyte,
     svc_config: JObject,
-    native_peer_connection_factory_borrowed_rc: jlong,
     native_audio_track_borrowed_rc: jlong,
     native_video_track_borrowed_rc: jlong,
 ) -> jlong {
@@ -859,7 +838,6 @@ pub unsafe extern "C" fn Java_org_signal_ringrtc_GroupCall_ringrtcCreateGroupCal
                 audio_levels_interval_millis,
                 dred_duration,
                 svc_config,
-                native_peer_connection_factory_borrowed_rc,
                 native_audio_track_borrowed_rc,
                 native_video_track_borrowed_rc,
             )? as i64)
@@ -884,7 +862,6 @@ pub unsafe extern "C" fn Java_org_signal_ringrtc_GroupCall_ringrtcCreateCallLink
     audio_levels_interval_millis: jint,
     dred_duration: jbyte,
     svc_config: JObject,
-    native_peer_connection_factory_borrowed_rc: jlong,
     native_audio_track_borrowed_rc: jlong,
     native_video_track_borrowed_rc: jlong,
 ) -> jlong {
@@ -902,7 +879,6 @@ pub unsafe extern "C" fn Java_org_signal_ringrtc_GroupCall_ringrtcCreateCallLink
                 audio_levels_interval_millis,
                 dred_duration,
                 svc_config,
-                native_peer_connection_factory_borrowed_rc,
                 native_audio_track_borrowed_rc,
                 native_video_track_borrowed_rc,
             )? as i64)
@@ -1382,4 +1358,54 @@ pub unsafe extern "C" fn Java_org_signal_ringrtc_CallId_ringrtcFromEraId(
             Ok(group_call::RingId::from_era_id(&era_string).into())
         })
         .resolve::<ThrowCallException>()
+}
+
+fn jobject_to_ice_servers(env: &mut Env, jni_ice_servers: JObject) -> Result<Option<IceServers>> {
+    // Converts a JValueOwned value to a rust string. Returns an empty string
+    // if the value is null.
+    fn jni_value_to_string(env: &mut Env, jni_value: JValueOwned) -> jni::errors::Result<String> {
+        if !jni_value.is_null() {
+            env.cast_local::<JString>(jni_value.into_object()?)?
+                .try_to_string(env)
+        } else {
+            Ok("".to_owned())
+        }
+    }
+    const STRING_TYPE: FieldSignature<'static> = jni_sig!(java.lang.String);
+    const LIST_TYPE: FieldSignature<'static> = jni_sig!(java.util.List);
+
+    if !jni_ice_servers.is_null() {
+        let mut ice_servers = vec![];
+        let jni_ice_servers = jni::objects::JList::cast_local(env, jni_ice_servers)?;
+        let jni_ice_servers_iter = jni_ice_servers.iter(env)?;
+        while let Some(jni_ice_server) = jni_ice_servers_iter.next(env)? {
+            let jni_username =
+                env.get_field(&jni_ice_server, jni_str!("username"), &STRING_TYPE)?;
+            let username = jni_value_to_string(env, jni_username)?;
+            let jni_password =
+                env.get_field(&jni_ice_server, jni_str!("password"), &STRING_TYPE)?;
+            let password = jni_value_to_string(env, jni_password)?;
+            let jni_hostname =
+                env.get_field(&jni_ice_server, jni_str!("hostname"), &STRING_TYPE)?;
+            let hostname = jni_value_to_string(env, jni_hostname)?;
+
+            // Extract the URLs, if any
+            let mut urls = vec![];
+            let jni_urls = env.get_field(&jni_ice_server, jni_str!("urls"), &LIST_TYPE)?;
+
+            if !jni_urls.is_null() {
+                let jni_urls = jni::objects::JList::cast_local(env, jni_urls.into_object()?)?;
+                let jni_urls_iter = jni_urls.iter(env)?;
+                while let Some(jni_url) = jni_urls_iter.next(env)? {
+                    let jni_url = env.cast_local::<JString>(jni_url)?.try_to_string(env)?;
+                    urls.push(jni_url);
+                }
+            }
+            let ice_server = IceServer::new(username, password, hostname, urls);
+            ice_servers.push(ice_server);
+        }
+        Ok(Some(IceServers::new(ice_servers)))
+    } else {
+        Ok(None)
+    }
 }

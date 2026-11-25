@@ -1,4 +1,3 @@
-//
 // Copyright 2019-2021 Signal Messenger, LLC
 // SPDX-License-Identifier: AGPL-3.0-only
 //
@@ -34,6 +33,7 @@ use crate::{
         call_summary::CallSummary,
         connection::{Connection, ConnectionType},
         endorsements::{EndorsementUpdateResultRef, EndorsementsCache},
+        endpoint::{CreateDirectConnectionParams, Endpoint, IceConfig, LocalMedia},
         group_call::{
             self, Client, ClientId, ClientStartParams, GroupCallKind, HttpSfuClient, Observer,
             Reaction,
@@ -510,7 +510,6 @@ pub struct CreateGroupCallParams {
     pub audio_levels_interval: Option<Duration>,
     pub dred_duration: u8,
     pub svc_config: Option<SvcConfig>,
-    pub peer_connection_factory: Option<PeerConnectionFactory>,
     pub outgoing_audio_track: AudioTrack,
     pub outgoing_video_track: VideoTrack,
     pub incoming_video_sink: Option<Box<dyn VideoSink>>,
@@ -526,7 +525,6 @@ pub struct CreateCallLinkCallParams<'a> {
     pub audio_levels_interval: Option<Duration>,
     pub dred_duration: u8,
     pub svc_config: Option<SvcConfig>,
-    pub peer_connection_factory: Option<PeerConnectionFactory>,
     pub outgoing_audio_track: AudioTrack,
     pub outgoing_video_track: VideoTrack,
     pub incoming_video_sink: Option<Box<dyn VideoSink>>,
@@ -538,6 +536,8 @@ where
 {
     /// Interface to platform specific methods.
     platform: Arc<CallMutex<T>>,
+    /// The endpoint that encapsulates the underlying peer connection factories.
+    endpoint: Endpoint,
     /// The current user's UUID, or None if it's unknown.
     self_uuid: Arc<CallMutex<Option<UserId>>>,
     /// Map of all 1:1 calls.
@@ -620,6 +620,7 @@ where
     fn clone(&self) -> Self {
         Self {
             platform: Arc::clone(&self.platform),
+            endpoint: self.endpoint.clone(),
             self_uuid: Arc::clone(&self.self_uuid),
             call_by_call_id: Arc::clone(&self.call_by_call_id),
             active_call_id: Arc::clone(&self.active_call_id),
@@ -646,7 +647,12 @@ where
     // a) fast or b) asynchronous.
     ////////////////////////////////////////////////////////////////////////
 
-    pub fn new(platform: T, http_client: http::DelegatingClient) -> Result<Self> {
+    pub fn new(
+        platform: T,
+        http_client: http::DelegatingClient,
+        direct_peer_connection_factory: PeerConnectionFactory,
+        group_peer_connection_factory: Option<PeerConnectionFactory>,
+    ) -> Result<Self> {
         info!(
             "RingRTC v{}",
             option_env!("CARGO_PKG_VERSION").unwrap_or("unknown")
@@ -661,6 +667,10 @@ where
 
         Ok(Self {
             platform: Arc::new(CallMutex::new(platform, "platform")),
+            endpoint: Endpoint::new(
+                direct_peer_connection_factory,
+                group_peer_connection_factory,
+            ),
             self_uuid: Arc::new(CallMutex::new(None, "self_uuid")),
             call_by_call_id: Arc::new(CallMutex::new(HashMap::new(), "call_by_call_id")),
             active_call_id: Arc::new(CallMutex::new(None, "active_call_id")),
@@ -760,12 +770,16 @@ where
     }
 
     /// Proceed with the outgoing call.
+    #[allow(clippy::too_many_arguments)]
     pub fn proceed(
         &mut self,
         call_id: CallId,
         app_call_context: <T as Platform>::AppCallContext,
         call_config: CallConfig,
         audio_levels_interval: Option<Duration>,
+        local_media: LocalMedia,
+        ice_config: IceConfig,
+        video_sink: Option<Box<dyn VideoSink>>,
     ) {
         handle_active_call_api!(
             self,
@@ -773,7 +787,10 @@ where
             call_id,
             app_call_context,
             call_config,
-            audio_levels_interval
+            audio_levels_interval,
+            local_media,
+            ice_config,
+            video_sink
         );
     }
 
@@ -1089,6 +1106,10 @@ where
 
         info!("synchronize(): complete");
         Ok(())
+    }
+
+    pub fn endpoint(&mut self) -> &mut Endpoint {
+        &mut self.endpoint
     }
 
     ////////////////////////////////////////////////////////////////////////
@@ -1421,12 +1442,16 @@ where
     }
 
     /// Handle proceed() API from application.
+    #[allow(clippy::too_many_arguments)]
     fn handle_proceed(
         &mut self,
         call_id: CallId,
         app_call_context: <T as Platform>::AppCallContext,
         call_config: CallConfig,
         audio_levels_interval: Option<Duration>,
+        local_media: LocalMedia,
+        ice_config: IceConfig,
+        video_sink: Option<Box<dyn VideoSink>>,
     ) -> Result<()> {
         ringbench!(
             RingBench::App,
@@ -1440,7 +1465,13 @@ where
             Ok(())
         } else {
             active_call.set_call_context(app_call_context)?;
-            active_call.inject_proceed(call_config, audio_levels_interval)
+            active_call.inject_proceed(
+                call_config,
+                audio_levels_interval,
+                local_media,
+                ice_config,
+                video_sink,
+            )
         }
     }
 
@@ -2574,24 +2605,29 @@ where
     }
 
     /// Create a new connection to a remote device
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn create_connection(
         &self,
         call: &Call<T>,
-        device_id: DeviceId,
+        remote_device_id: DeviceId,
         connection_type: ConnectionType,
-        signaling_version: signaling::Version,
         call_config: CallConfig,
         audio_levels_interval: Option<Duration>,
+        local_media: LocalMedia,
+        ice_config: IceConfig,
+        video_sink: Option<Box<dyn VideoSink>>,
     ) -> Result<Connection<T>> {
-        let mut platform = self.platform.lock()?;
-        platform.create_connection(
-            call,
-            device_id,
-            connection_type,
-            signaling_version,
-            call_config,
-            audio_levels_interval,
-        )
+        self.endpoint
+            .create_connection(CreateDirectConnectionParams {
+                call,
+                remote_device_id,
+                connection_type,
+                call_config,
+                audio_levels_interval,
+                local_media,
+                ice_config,
+                video_sink,
+            })
     }
 
     /// Create a new application specific media stream
@@ -3203,7 +3239,6 @@ where
             audio_levels_interval,
             dred_duration,
             svc_config,
-            peer_connection_factory,
             outgoing_audio_track,
             outgoing_video_track,
             incoming_video_sink,
@@ -3263,6 +3298,8 @@ where
 
         let svc_config = svc_config.map(SvcConfig::validate_and_correct_if_necessary);
 
+        let peer_connection_factory = self.endpoint.group_call_peer_connection_factory().clone();
+
         let client = Client::start(ClientStartParams {
             group_id,
             client_id,
@@ -3311,12 +3348,10 @@ where
             audio_levels_interval,
             dred_duration,
             svc_config,
-            peer_connection_factory,
             outgoing_audio_track,
             outgoing_video_track,
             incoming_video_sink,
         } = params;
-
         info!("create_call_link_call_client():");
         let room_id: group_call::GroupId = root_key.derive_room_id();
         debug!(
@@ -3377,6 +3412,8 @@ where
         let asset_registry = { self.asset_manager.read()?.get_registry() };
 
         let svc_config = svc_config.map(SvcConfig::validate_and_correct_if_necessary);
+
+        let peer_connection_factory = self.endpoint.group_call_peer_connection_factory().clone();
 
         let client = Client::start(ClientStartParams {
             group_id: room_id,

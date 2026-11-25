@@ -29,6 +29,7 @@ use crate::{
         assets::AssetHandle,
         call_manager::{CallManager, CreateCallLinkCallParams, CreateGroupCallParams, SvcConfig},
         call_summary::{CallSummary, MediaQualityStats, QualityStats},
+        endpoint::{IceConfig, LocalMedia},
         group_call::{self, GroupId, SignalingMessageUrgency},
         signaling,
         util::minmax,
@@ -50,7 +51,7 @@ use crate::{
         peer_connection::AudioLevel,
         peer_connection_factory::{
             self as pcf, AudioDevice, AudioDeviceList, AudioDeviceObserver, DefaultAudioDevice,
-            IceServer, PeerConnectionFactory, SetAudioWarmup,
+            IceServer, IceServers, PeerConnectionFactory, SetAudioWarmup,
         },
         peer_connection_observer::NetworkRoute,
     },
@@ -450,22 +451,12 @@ impl std::fmt::Debug for ElectronAudioDeviceObserver {
 
 pub struct CallEndpoint {
     call_manager: CallManager<NativePlatform>,
-
     events_receiver: Receiver<Event>,
     event_reporter: EventReporter,
-    // This is what we use to control mute/not.
-    // It should probably be per-call, but for now it's easier to have only one.
-    outgoing_audio_track: AudioTrack,
-    // This is what we use to push video frames out.
-    outgoing_video_source: VideoSource,
-    // We only keep this around so we can pass it to PeerConnectionFactory::create_peer_connection
-    // via the NativeCallContext.
-    outgoing_video_track: VideoTrack,
-    // Boxed so we can pass it as a Box<dyn VideoSink>
     incoming_video_sink: Box<LastFramesVideoSink>,
-
-    peer_connection_factory: PeerConnectionFactory,
-
+    outgoing_video_source: VideoSource,
+    outgoing_audio_track: AudioTrack,
+    outgoing_video_track: VideoTrack,
     // NOTE: This creates a reference cycle, since the JS-side NativeCallManager has a reference
     // to the CallEndpoint box. Since we use the NativeCallManager as a singleton, though, this
     // isn't a problem in practice (except maybe for tests).
@@ -548,6 +539,7 @@ impl CallEndpoint {
                 event_reporter: event_reporter.clone(),
             })),
         )?;
+
         let outgoing_audio_track = peer_connection_factory.create_outgoing_audio_track()?;
         outgoing_audio_track.set_enabled(false);
         let outgoing_video_source = peer_connection_factory.create_outgoing_video_source()?;
@@ -570,23 +562,22 @@ impl CallEndpoint {
         let group_handler = Box::new(event_reporter.clone());
 
         let platform = NativePlatform::new(
-            peer_connection_factory.clone(),
             signaling_sender,
             should_assume_messages_sent,
             state_handler,
             group_handler,
         );
-        let call_manager = CallManager::new(platform, http_client)?;
+
+        let call_manager = CallManager::new(platform, http_client, peer_connection_factory, None)?;
 
         Ok(Self {
             call_manager,
             events_receiver,
             event_reporter,
-            outgoing_audio_track,
-            outgoing_video_source,
-            outgoing_video_track,
             incoming_video_sink,
-            peer_connection_factory,
+            outgoing_video_source,
+            outgoing_audio_track,
+            outgoing_video_track,
             js_object,
             most_recent_overlarge_frame_dimensions: (0, 0),
         })
@@ -1035,13 +1026,15 @@ fn proceed(mut cx: FunctionContext) -> JsResult<JsValue> {
     };
 
     with_call_endpoint(&mut cx, |endpoint| {
-        let call_context = NativeCallContext::new(
+        let app_call_context = NativeCallContext;
+        let local_media = LocalMedia {
+            outgoing_audio_track: endpoint.outgoing_audio_track.clone(),
+            outgoing_video_track: Some(endpoint.outgoing_video_track.clone()),
+        };
+        let ice_config = IceConfig {
             hide_ip,
-            ice_servers,
-            endpoint.outgoing_audio_track.clone(),
-            endpoint.outgoing_video_track.clone(),
-            endpoint.incoming_video_sink.clone(),
-        );
+            ice_servers: IceServers::new(ice_servers),
+        };
         endpoint.outgoing_video_track.set_content_hint(false);
         // This should be cleared at with "call concluded", but just in case
         // we'll clear here as well.
@@ -1059,9 +1052,15 @@ fn proceed(mut cx: FunctionContext) -> JsResult<JsValue> {
         if let Some(secs) = stats_interval_secs {
             call_config = call_config.with_stats_interval_secs(secs);
         }
-        endpoint
-            .call_manager
-            .proceed(call_id, call_context, call_config, audio_levels_interval);
+        endpoint.call_manager.proceed(
+            call_id,
+            app_call_context,
+            call_config,
+            audio_levels_interval,
+            local_media,
+            ice_config,
+            Some(endpoint.incoming_video_sink.clone()),
+        );
         Ok(())
     })
     .or_else(|err: anyhow::Error| cx.throw_error(format!("{}", err)))?;
@@ -1420,7 +1419,11 @@ fn setMicrophoneWarmupEnabled(mut cx: FunctionContext) -> JsResult<JsValue> {
     };
 
     with_call_endpoint(&mut cx, |endpoint| {
-        endpoint.peer_connection_factory.set_audio_warmup(param)
+        endpoint
+            .call_manager
+            .endpoint()
+            .peer_connection_factory()
+            .set_audio_warmup(param)
     })
     .or_else(|err: anyhow::Error| cx.throw_error(format!("{}", err)))?;
     Ok(cx.undefined().upcast())
@@ -1461,6 +1464,7 @@ fn setOutgoingVideoIsScreenShare(mut cx: FunctionContext) -> JsResult<JsValue> {
         } else {
             (MAX_VIDEO_WIDTH, MAX_VIDEO_HEIGHT, MAX_VIDEO_FPS)
         };
+
         endpoint
             .outgoing_video_source
             .adapt_output_format(width, height, fps);
@@ -1619,10 +1623,6 @@ fn createGroupCallClient(mut cx: FunctionContext) -> JsResult<JsValue> {
             GROUP_CALL_MAX_VIDEO_HEIGHT,
             MAX_VIDEO_FPS,
         );
-
-        let peer_connection_factory = endpoint.peer_connection_factory.clone();
-        let outgoing_audio_track = endpoint.outgoing_audio_track.clone();
-        let outgoing_video_track = endpoint.outgoing_video_track.clone();
         let incoming_video_sink = endpoint.incoming_video_sink.clone();
         let result = endpoint
             .call_manager
@@ -1633,9 +1633,8 @@ fn createGroupCallClient(mut cx: FunctionContext) -> JsResult<JsValue> {
                 audio_levels_interval,
                 dred_duration,
                 svc_config,
-                peer_connection_factory: Some(peer_connection_factory),
-                outgoing_audio_track,
-                outgoing_video_track,
+                outgoing_audio_track: endpoint.outgoing_audio_track.clone(),
+                outgoing_video_track: endpoint.outgoing_video_track.clone(),
                 incoming_video_sink: Some(incoming_video_sink),
             });
         if let Ok(v) = result {
@@ -1682,9 +1681,6 @@ fn createCallLinkCallClient(mut cx: FunctionContext) -> JsResult<JsValue> {
     let mut client_id = group_call::INVALID_CLIENT_ID;
 
     with_call_endpoint(&mut cx, |endpoint| {
-        let peer_connection_factory = endpoint.peer_connection_factory.clone();
-        let outgoing_audio_track = endpoint.outgoing_audio_track.clone();
-        let outgoing_video_track = endpoint.outgoing_video_track.clone();
         let incoming_video_sink = endpoint.incoming_video_sink.clone();
         let result = endpoint
             .call_manager
@@ -1698,9 +1694,8 @@ fn createCallLinkCallClient(mut cx: FunctionContext) -> JsResult<JsValue> {
                 audio_levels_interval,
                 dred_duration,
                 svc_config,
-                peer_connection_factory: Some(peer_connection_factory),
-                outgoing_audio_track,
-                outgoing_video_track,
+                outgoing_audio_track: endpoint.outgoing_audio_track.clone(),
+                outgoing_video_track: endpoint.outgoing_video_track.clone(),
                 incoming_video_sink: Some(incoming_video_sink),
             });
         if let Ok(v) = result {
@@ -1864,10 +1859,13 @@ fn setOutgoingGroupCallVideoIsScreenShare(mut cx: FunctionContext) -> JsResult<J
     let is_screenshare = cx.argument::<JsBoolean>(1)?.value(&mut cx);
 
     with_call_endpoint(&mut cx, |endpoint| {
-        let video_track = endpoint.outgoing_video_track.clone();
         endpoint
             .call_manager
-            .reconfigure_video_encoder_for_screenshare(client_id, video_track, is_screenshare);
+            .reconfigure_video_encoder_for_screenshare(
+                client_id,
+                endpoint.outgoing_video_track.clone(),
+                is_screenshare,
+            );
 
         let (width, height, fps) = if is_screenshare {
             // Remove limit
@@ -1879,6 +1877,7 @@ fn setOutgoingGroupCallVideoIsScreenShare(mut cx: FunctionContext) -> JsResult<J
                 MAX_VIDEO_FPS,
             )
         };
+
         endpoint
             .outgoing_video_source
             .adapt_output_format(width, height, fps);
@@ -2372,7 +2371,9 @@ fn deleteCallLink(mut cx: FunctionContext) -> JsResult<JsValue> {
 fn getAudioInputs(mut cx: FunctionContext) -> JsResult<JsValue> {
     if let Ok(devices) = with_call_endpoint(&mut cx, |endpoint| {
         endpoint
-            .peer_connection_factory
+            .call_manager
+            .endpoint()
+            .peer_connection_factory()
             .get_audio_recording_devices()
     }) {
         let js_device_list = device_list_to_js(&mut cx, &devices)?;
@@ -2388,7 +2389,9 @@ fn setAudioInputById(mut cx: FunctionContext) -> JsResult<JsValue> {
     let request_id = cx.argument::<JsNumber>(1)?.value(&mut cx) as u32;
     match with_call_endpoint(&mut cx, |endpoint| {
         endpoint
-            .peer_connection_factory
+            .call_manager
+            .endpoint()
+            .peer_connection_factory()
             .set_audio_recording_device_by_id(&id, request_id)
     }) {
         Ok(_) => (),
@@ -2407,7 +2410,11 @@ fn setAudioInputById(mut cx: FunctionContext) -> JsResult<JsValue> {
 #[allow(non_snake_case)]
 fn getAudioOutputs(mut cx: FunctionContext) -> JsResult<JsValue> {
     if let Ok(devices) = with_call_endpoint(&mut cx, |endpoint| {
-        endpoint.peer_connection_factory.get_audio_playout_devices()
+        endpoint
+            .call_manager
+            .endpoint()
+            .peer_connection_factory()
+            .get_audio_playout_devices()
     }) {
         let js_device_list = device_list_to_js(&mut cx, &devices)?;
         Ok(js_device_list.upcast())
@@ -2422,7 +2429,9 @@ fn setAudioOutputById(mut cx: FunctionContext) -> JsResult<JsValue> {
     let request_id = cx.argument::<JsNumber>(1)?.value(&mut cx) as u32;
     match with_call_endpoint(&mut cx, |endpoint| {
         endpoint
-            .peer_connection_factory
+            .call_manager
+            .endpoint()
+            .peer_connection_factory()
             .set_audio_playout_device_by_id(&id, request_id)
     }) {
         Ok(_) => (),
@@ -2443,7 +2452,9 @@ fn setVoiceProcessingEnabled(mut cx: FunctionContext) -> JsResult<JsValue> {
 
     match with_call_endpoint(&mut cx, |endpoint| {
         endpoint
-            .peer_connection_factory
+            .call_manager
+            .endpoint()
+            .peer_connection_factory()
             .set_input_voice_processing_enabled(enabled, request_id)
     }) {
         Ok(_) => (),

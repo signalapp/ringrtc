@@ -24,6 +24,14 @@ public class VideoConfig {
     this.enableHardwareH265Decode = false;
   }
 
+  boolean isVp9EncodeEnabled() {
+    return enableSoftwareVp9Encode || enableHardwareVp9Encode;
+  }
+
+  boolean isVp9DecodeEnabled() {
+    return enableSoftwareVp9Decode || enableHardwareVp9Decode;
+  }
+
   @Override
   public String toString() {
     return "VideoConfig{" +

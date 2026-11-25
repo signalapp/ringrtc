@@ -21,7 +21,6 @@ use jni::{
 
 use crate::{
     android::{
-        error::AndroidError,
         types::{
             self, CallEndReason as JCallEndReason, CallEvent, CallLinkRootKey as JCallLinkRootKey,
             CallLinkState as JCallLinkState, CallMediaType as JCallMediaType,
@@ -33,14 +32,10 @@ use crate::{
         },
         webrtc_java_media_stream::JavaMediaStream,
     },
-    common::{
-        ApplicationEvent, CallConfig, CallDirection, CallEndReason, CallId, CallMediaType,
-        DeviceId, Result,
-    },
+    common::{ApplicationEvent, CallDirection, CallEndReason, CallId, CallMediaType, Result},
     core::{
-        call::Call,
         call_summary::{CallSummary, MediaQualityStats, QualityStats},
-        connection::{Connection, ConnectionType},
+        connection::Connection,
         group_call,
         platform::{Platform, PlatformItem},
         signaling,
@@ -120,59 +115,6 @@ impl AndroidCallContext {
     }
 }
 
-/// Android implementation for platform::Platform::AppConnection
-struct JavaConnection {
-    /// Java JVM object.
-    platform: AndroidPlatform,
-    /// Java Connection object.
-    jni_connection: Global<JObject<'static>>,
-}
-
-impl Drop for JavaConnection {
-    fn drop(&mut self) {
-        info!("JavaConnection::drop()");
-
-        // call into CMI to close Connection object
-        let jni_call_manager = self.platform.jni_call_manager.as_obj();
-        let jni_connection = self.jni_connection.as_obj();
-        let _ = self.platform.with_java_env(|env| -> Result<()> {
-            jni_call_method!(
-                env,
-                jni_call_manager,
-                jni_str!("closeConnection"),
-                (
-                    jni_connection => org.signal.ringrtc.Connection,
-                ) -> void
-            )?;
-            Ok(())
-        });
-    }
-}
-
-#[derive(Clone)]
-pub struct AndroidConnection {
-    inner: Arc<JavaConnection>,
-}
-
-unsafe impl Sync for AndroidConnection {}
-unsafe impl Send for AndroidConnection {}
-impl PlatformItem for AndroidConnection {}
-
-impl AndroidConnection {
-    fn new(platform: AndroidPlatform, jni_connection: Global<JObject<'static>>) -> Self {
-        Self {
-            inner: Arc::new(JavaConnection {
-                platform,
-                jni_connection,
-            }),
-        }
-    }
-
-    pub fn to_jni(&self) -> &Global<JObject<'static>> {
-        &self.inner.jni_connection
-    }
-}
-
 /// Android implementation of platform::Platform.
 pub struct AndroidPlatform {
     /// Java JVM object.
@@ -228,75 +170,7 @@ macro_rules! request_update_via_jni {
 impl Platform for AndroidPlatform {
     type AppIncomingMedia = AndroidMediaStream;
     type AppRemotePeer = AndroidGlobalRef;
-    type AppConnection = AndroidConnection;
     type AppCallContext = AndroidCallContext;
-
-    fn create_connection(
-        &mut self,
-        call: &Call<Self>,
-        remote_device_id: DeviceId,
-        connection_type: ConnectionType,
-        signaling_version: signaling::Version,
-        call_config: CallConfig,
-        audio_levels_interval: Option<Duration>,
-    ) -> Result<Connection<Self>> {
-        info!(
-            "create_connection(): call_id: {} remote_device_id: {} signaling_version: {:?}, call_config: {:?}, audio_levels_interval: {:?}",
-            call.call_id(),
-            remote_device_id,
-            signaling_version,
-            call_config,
-            audio_levels_interval,
-        );
-
-        let audio_jitter_buffer_max_packets = call_config.audio_jitter_buffer_config.max_packets;
-        let audio_jitter_buffer_max_target_delay_ms =
-            call_config.audio_jitter_buffer_config.max_target_delay_ms;
-
-        let connection = Connection::new(
-            call.clone(),
-            remote_device_id,
-            connection_type,
-            call_config,
-            audio_levels_interval,
-            None, // The app adds sinks to VideoTracks.
-        )?;
-
-        let connection_ptr = connection.get_connection_ptr()?;
-        let call_id_jlong = u64::from(call.call_id()) as jlong;
-        let jni_remote_device_id = remote_device_id as jint;
-
-        // call into CMI to create webrtc PeerConnection
-        let android_call_context = call.call_context()?;
-        let jni_call_context = android_call_context.to_jni();
-
-        self.with_java_env(|env| {
-            let jni_connection = jni_call_method!(
-                env,
-                self.jni_call_manager.as_obj(),
-                jni_str!("createConnection"),
-                (
-                    connection_ptr.as_ptr() as jlong => long,
-                    call_id_jlong => long,
-                    jni_remote_device_id => int,
-                    jni_call_context.as_obj() => org.signal.ringrtc.CallManager::CallContext,
-                    audio_jitter_buffer_max_packets => int,
-                    audio_jitter_buffer_max_target_delay_ms => int,
-                ) -> org.signal.ringrtc.Connection
-            )?
-            .into_object()?;
-
-            if jni_connection.is_null() {
-                return Err(AndroidError::CreateJniConnection.into());
-            }
-            let jni_connection = env.new_global_ref(jni_connection)?;
-            let platform = self.try_clone()?;
-            let android_connection = AndroidConnection::new(platform, jni_connection);
-            connection.set_app_connection(android_connection)?;
-
-            Ok(connection)
-        })
-    }
 
     fn on_start_call(
         &self,

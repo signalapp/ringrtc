@@ -9,16 +9,9 @@ use std::collections::{HashMap, HashSet};
 use std::{fmt, time::Duration};
 
 use crate::{
-    common::{
-        ApplicationEvent, CallConfig, CallDirection, CallEndReason, CallId, CallMediaType,
-        DeviceId, Result,
-    },
+    common::{ApplicationEvent, CallDirection, CallEndReason, CallId, CallMediaType, Result},
     core::{
-        call::Call,
-        call_summary::CallSummary,
-        connection::{Connection, ConnectionType},
-        group_call,
-        group_call::Reaction,
+        call_summary::CallSummary, connection::Connection, group_call, group_call::Reaction,
         signaling,
     },
     lite::{
@@ -45,22 +38,8 @@ pub trait Platform: sfu::Delegate + fmt::Debug + fmt::Display + Send + Sized + '
     /// Opaque application specific remote peer.
     type AppRemotePeer: PlatformItem + Clone;
 
-    /// Opaque application specific connection.
-    type AppConnection: PlatformItem + Clone;
-
     /// Opaque application specific call context.
     type AppCallContext: PlatformItem + Clone;
-
-    /// Create platform specific Connection object.
-    fn create_connection(
-        &mut self,
-        call: &Call<Self>,
-        remote_device: DeviceId,
-        connection_type: ConnectionType,
-        signaling_version: signaling::Version,
-        call_config: CallConfig,
-        audio_levels_interval: Option<Duration>,
-    ) -> Result<Connection<Self>>;
 
     /// Inform the client application that a call should be started.
     fn on_start_call(
