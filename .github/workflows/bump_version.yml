@@ -1,0 +1,19 @@
+name: Bump Version
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "New version (e.g. 2.76.0, no leading 'v')"
+        required: true
+        type: string
+      previous_version:
+        description: "Version the changelog starts from (e.g. 2.75.0, no leading 'v'). Defaults to the latest release tag."
+        required: false
+        type: string
+
+jobs:
+  bump_version:
+    runs-on: ubuntu-latest
+    steps:
+    - run: echo "Placeholder; the real workflow is in progress."
