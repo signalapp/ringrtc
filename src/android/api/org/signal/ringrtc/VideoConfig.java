@@ -5,6 +5,8 @@
 
 package org.signal.ringrtc;
 
+import androidx.annotation.NonNull;
+
 import java.util.Objects;
 
 public class VideoConfig {
@@ -24,6 +26,15 @@ public class VideoConfig {
     this.enableHardwareH265Decode = false;
   }
 
+  public VideoConfig(@NonNull VideoConfig other) {
+    this.enableHardwareVp9Encode = other.enableHardwareVp9Encode;
+    this.enableHardwareVp9Decode = other.enableHardwareVp9Decode;
+    this.enableSoftwareVp9Encode = other.enableSoftwareVp9Encode;
+    this.enableSoftwareVp9Decode = other.enableSoftwareVp9Decode;
+    this.enableHardwareH265Encode = other.enableHardwareH265Encode;
+    this.enableHardwareH265Decode = other.enableHardwareH265Decode;
+  }
+
   boolean isVp9EncodeEnabled() {
     return enableSoftwareVp9Encode || enableHardwareVp9Encode;
   }
@@ -32,13 +43,28 @@ public class VideoConfig {
     return enableSoftwareVp9Decode || enableHardwareVp9Decode;
   }
 
+  /**
+   * Returns a new VideoConfig with each flag enabled only if it is enabled in both configs.
+   */
+  @NonNull
+  VideoConfig intersect(@NonNull VideoConfig other) {
+    VideoConfig result = new VideoConfig();
+    result.enableHardwareVp9Encode  = enableHardwareVp9Encode  && other.enableHardwareVp9Encode;
+    result.enableHardwareVp9Decode  = enableHardwareVp9Decode  && other.enableHardwareVp9Decode;
+    result.enableSoftwareVp9Encode  = enableSoftwareVp9Encode  && other.enableSoftwareVp9Encode;
+    result.enableSoftwareVp9Decode  = enableSoftwareVp9Decode  && other.enableSoftwareVp9Decode;
+    result.enableHardwareH265Encode = enableHardwareH265Encode && other.enableHardwareH265Encode;
+    result.enableHardwareH265Decode = enableHardwareH265Decode && other.enableHardwareH265Decode;
+    return result;
+  }
+
   @Override
   public String toString() {
     return "VideoConfig{" +
            "enableHardwareVp9Encode=" + enableHardwareVp9Encode +
            ", enableHardwareVp9Decode=" + enableHardwareVp9Decode +
            ", enableSoftwareVp9Encode=" + enableSoftwareVp9Encode +
-           ", enableSoftwareVp9Encode=" + enableSoftwareVp9Decode +
+           ", enableSoftwareVp9Decode=" + enableSoftwareVp9Decode +
            ", enableHardwareH265Encode=" + enableHardwareH265Encode +
            ", enableHardwareH265Decode=" + enableHardwareH265Decode +
            "}";

@@ -12,6 +12,7 @@ import org.webrtc.EglBase;
 import org.webrtc.HardwareVideoDecoderFactory;
 import org.webrtc.HardwareVideoEncoderFactory;
 import org.webrtc.Predicate;
+import org.webrtc.VideoCodecInfo;
 
 import java.nio.ByteBuffer;
 import java.util.Collection;
@@ -124,5 +125,15 @@ public final class Util {
             filter = (filter == null) ? h265Filter : filter.and(h265Filter);
         }
         return filter;
+    }
+
+    // Match WebRTC's VideoCodecMimeType enum names
+    static boolean isVp9(@NonNull VideoCodecInfo info) {
+        return "VP9".equalsIgnoreCase(info.name);
+    }
+
+    // Match WebRTC's VideoCodecMimeType enum names
+    static boolean isH265(@NonNull VideoCodecInfo info) {
+        return "H265".equalsIgnoreCase(info.name);
     }
 }

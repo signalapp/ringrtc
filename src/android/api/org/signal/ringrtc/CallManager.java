@@ -18,8 +18,6 @@ import org.webrtc.AudioTrack;
 import org.webrtc.ContextUtils;
 import org.webrtc.DefaultVideoDecoderFactory;
 import org.webrtc.DefaultVideoEncoderFactory;
-import org.webrtc.HardwareVideoDecoderFactory;
-import org.webrtc.HardwareVideoEncoderFactory;
 import org.webrtc.PlatformSoftwareVideoDecoderFactory;
 import org.webrtc.SoftwareVideoDecoderFactory;
 import org.webrtc.SoftwareVideoEncoderFactory;
@@ -49,6 +47,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  *
@@ -85,8 +84,13 @@ public class CallManager {
   @NonNull
   private PeerConnectionFactory               groupFactory;
 
+  // Cache the hardware codecs the device supports.
   @NonNull
-  private VideoConfig                         videoConfig;
+  private VideoConfig                         deviceVideoConfig;
+
+  // The current direct call's VideoConfig, read by the gated codec factories.
+  @NonNull
+  private AtomicReference<VideoConfig>        directCallVideoConfig;
 
   @NonNull
   private static String                       fieldTrials;
@@ -209,22 +213,17 @@ public class CallManager {
   }
 
   /**
-   *
-   * Applies additional checks to the VideoConfig to compute final VideoConfig.
-   *
-   * @param eglBase         eglBase to use for this Call
-   * @param appVideoConfig  The app provided VideoConfig
+   * Returns {@link VideoConfig} with true for all hardware codecs the device supports, and true for all software.
    */
-  private static VideoConfig computeFinalFromAppVideoConfig(@Nullable EglBase     eglBase,
-                                                            @NonNull  VideoConfig appVideoConfig ) {
-    VideoConfig finalConfig = new VideoConfig();
-    finalConfig.enableHardwareVp9Encode = Util.deviceSupportsHardwareEncoder(eglBase, MediaFormat.MIMETYPE_VIDEO_VP9) && !isHardwareEncodeBlocked() && appVideoConfig.enableHardwareVp9Encode;
-    finalConfig.enableHardwareVp9Decode = Util.deviceSupportsHardwareDecoder(eglBase, MediaFormat.MIMETYPE_VIDEO_VP9) && appVideoConfig.enableHardwareVp9Decode;
-    finalConfig.enableSoftwareVp9Encode = appVideoConfig.enableSoftwareVp9Encode;
-    finalConfig.enableSoftwareVp9Decode = appVideoConfig.enableSoftwareVp9Decode;
-    finalConfig.enableHardwareH265Encode = Util.deviceSupportsHardwareEncoder(eglBase, MediaFormat.MIMETYPE_VIDEO_HEVC) && !isHardwareEncodeBlocked() && appVideoConfig.enableHardwareH265Encode;
-    finalConfig.enableHardwareH265Decode = Util.deviceSupportsHardwareDecoder(eglBase, MediaFormat.MIMETYPE_VIDEO_HEVC) && appVideoConfig.enableHardwareH265Decode;
-    return finalConfig;
+  private static VideoConfig computeDeviceVideoConfig(@Nullable EglBase eglBase) {
+    VideoConfig deviceConfig = new VideoConfig();
+    deviceConfig.enableHardwareVp9Encode = Util.deviceSupportsHardwareEncoder(eglBase, MediaFormat.MIMETYPE_VIDEO_VP9) && !isHardwareEncodeBlocked();
+    deviceConfig.enableHardwareVp9Decode = Util.deviceSupportsHardwareDecoder(eglBase, MediaFormat.MIMETYPE_VIDEO_VP9);
+    deviceConfig.enableSoftwareVp9Encode = true;
+    deviceConfig.enableSoftwareVp9Decode = true;
+    deviceConfig.enableHardwareH265Encode = Util.deviceSupportsHardwareEncoder(eglBase, MediaFormat.MIMETYPE_VIDEO_HEVC) && !isHardwareEncodeBlocked();
+    deviceConfig.enableHardwareH265Decode = Util.deviceSupportsHardwareDecoder(eglBase, MediaFormat.MIMETYPE_VIDEO_HEVC);
+    return deviceConfig;
   }
 
   static class PeerConnectionFactoryOptions extends PeerConnectionFactory.Options {
@@ -234,39 +233,47 @@ public class CallManager {
     }
   }
 
+  private static PeerConnectionFactory createPeerConnectionDirectFactory(@NonNull EglBase                      eglBase,
+                                                                         @NonNull AudioConfig                  audioConfig,
+                                                                         @NonNull AtomicReference<VideoConfig> directCallVideoConfig) {
+    return createPeerConnectionFactory(eglBase, audioConfig, directCallVideoConfig);
+  }
+
+  private static PeerConnectionFactory createPeerConnectionGroupFactory(@NonNull AudioConfig audioConfig) {
+    return createPeerConnectionFactory(null, audioConfig, null);
+  }
+
   /// Creates a PeerConnectionFactory appropriate for our use of WebRTC.
   ///
   /// If `eglBase` is present, hardware codecs will be used unless they are known to be broken
   /// in some way. Otherwise, we'll fall back to software codecs.
-  private static PeerConnectionFactory createPeerConnectionFactory(@Nullable EglBase     eglBase,
-                                                                   @NonNull  AudioConfig audioConfig,
-                                                                   @NonNull  VideoConfig videoConfig) {
+  ///
+  /// `directCallVideoConfig` is required when `eglBase` is present.
+  private static PeerConnectionFactory createPeerConnectionFactory(@Nullable EglBase                      eglBase,
+                                                                   @NonNull  AudioConfig                  audioConfig,
+                                                                   @Nullable AtomicReference<VideoConfig> directCallVideoConfig) {
+    if (eglBase != null && directCallVideoConfig == null) {
+      throw new IllegalArgumentException("directCallVideoConfig is required when eglBase is provided");
+    }
+
     VideoEncoderFactory encoderFactory;
     if (eglBase == null || isHardwareEncodeBlocked()) {
       encoderFactory = new SoftwareVideoEncoderFactory();
     } else {
-      HardwareVideoEncoderFactory hwFactory = new HardwareVideoEncoderFactory(
-          eglBase.getEglBaseContext(),
-          true,
-          true,
-          // remove VP9/H265 hardware options if not enabled
-          Util.codecFilter(videoConfig.enableHardwareVp9Encode, videoConfig.enableHardwareH265Encode));
-      encoderFactory = new DefaultVideoEncoderFactory(hwFactory);
+      encoderFactory = new DefaultVideoEncoderFactory(
+          new GatedHardwareVideoEncoderFactory(eglBase.getEglBaseContext(), directCallVideoConfig));
     }
 
     VideoDecoderFactory decoderFactory;
     if (eglBase == null) {
       decoderFactory = new SoftwareVideoDecoderFactory();
     } else {
-      HardwareVideoDecoderFactory hwFactory = new HardwareVideoDecoderFactory(
-          eglBase.getEglBaseContext(),
-          // remove VP9/H265 hardware options if not enabled
-          Util.codecFilter(videoConfig.enableHardwareVp9Decode, videoConfig.enableHardwareH265Decode));
-      // Always prevent H265 software decoder
-      VideoDecoderFactory swFactory = new PlatformSoftwareVideoDecoderFactory(
-          eglBase.getEglBaseContext(),
-          Util.codecFilter(videoConfig.enableSoftwareVp9Decode, /* allowH265= */ false));
-      decoderFactory = new DefaultVideoDecoderFactory(hwFactory, swFactory);
+      // Never use the platform software H265 decoder.
+      decoderFactory = new DefaultVideoDecoderFactory(
+          new GatedHardwareVideoDecoderFactory(eglBase.getEglBaseContext(), directCallVideoConfig),
+          new PlatformSoftwareVideoDecoderFactory(
+              eglBase.getEglBaseContext(),
+              Util.codecFilter(/* allowVp9= */ true, /* allowH265= */ false)));
     }
 
     Log.i(TAG, "createPeerConnectionFactory(): audioConfig: " + audioConfig.toString());
@@ -317,7 +324,11 @@ public class CallManager {
     }
   }
 
-  CallManager(@NonNull Observer observer, @NonNull PeerConnectionFactory directFactory, @NonNull PeerConnectionFactory groupFactory, @NonNull VideoConfig videoConfig) {
+  CallManager(@NonNull Observer                     observer,
+              @NonNull PeerConnectionFactory        directFactory,
+              @NonNull PeerConnectionFactory        groupFactory,
+              @NonNull VideoConfig                  deviceVideoConfig,
+              @NonNull AtomicReference<VideoConfig> directCallVideoConfig) {
     Log.i(TAG, "CallManager():");
 
     this.observer            = observer;
@@ -328,7 +339,8 @@ public class CallManager {
     this.emptyRequests       = new Requests<>();
     this.directFactory       = directFactory;
     this.groupFactory        = groupFactory;
-    this.videoConfig         = videoConfig;
+    this.deviceVideoConfig   = deviceVideoConfig;
+    this.directCallVideoConfig = directCallVideoConfig;
   }
 
   /**
@@ -342,12 +354,10 @@ public class CallManager {
    * the returned {@link CallManager} instance.
    *
    * @param observer     the observer that the call manager will use for callback notifications
-   * @param eglBase      if provided, the EGL context used to detect hardware VP9 support and
+   * @param eglBase      if provided, the EGL context used to detect hardware codec support and
    *                     to back hardware video codecs for direct calls; group calls are
    *                     always built without one
    * @param audioConfig  the audio configuration to use for the lifetime of this CallManager
-   * @param videoConfig  the video configuration to use; hardware VP9 is additionally gated on
-   *                     what {@code eglBase} reports the device supports
    *
    * @throws IllegalStateException if {@link #initialize} has not been called
    * @throws CallException for native code failures
@@ -356,17 +366,20 @@ public class CallManager {
   @Nullable
   public static CallManager createCallManager(@NonNull  Observer observer,
                                               @Nullable EglBase eglBase,
-                                              @NonNull  AudioConfig audioConfig,
-                                              @NonNull  VideoConfig videoConfig)
+                                              @NonNull  AudioConfig audioConfig)
     throws CallException
   {
     Log.i(TAG, "createCallManager():");
     checkInitializeHasBeenCalled();
 
-    VideoConfig baseVideoConfig = computeFinalFromAppVideoConfig(eglBase, videoConfig);
-    PeerConnectionFactory directFactory = createPeerConnectionFactory(eglBase, audioConfig, baseVideoConfig);
-    PeerConnectionFactory groupFactory = createPeerConnectionFactory(null, audioConfig, new VideoConfig());
-    CallManager callManager = new CallManager(observer, directFactory, groupFactory, baseVideoConfig);
+    VideoConfig deviceVideoConfig = computeDeviceVideoConfig(eglBase);
+    Log.i(TAG, "createCallManager(): deviceVideoConfig: " + deviceVideoConfig);
+    AtomicReference<VideoConfig> directCallVideoConfig =
+        new AtomicReference<>(new VideoConfig(deviceVideoConfig));
+
+    PeerConnectionFactory directFactory = createPeerConnectionDirectFactory(eglBase, audioConfig, directCallVideoConfig);
+    PeerConnectionFactory groupFactory = createPeerConnectionGroupFactory(audioConfig);
+    CallManager callManager = new CallManager(observer, directFactory, groupFactory, deviceVideoConfig, directCallVideoConfig);
 
     long nativeCallManager;
 
@@ -510,10 +523,8 @@ public class CallManager {
    * @param hideIp                 if true hide caller's IP by using a TURN server
    * @param dataMode               desired data mode to start the session with
    * @param audioLevelsIntervalMs  if greater than 0, enable audio levels with this interval (in milliseconds)
-   * @param enableVp9Encode        if true, enable VP9 encoding (only possible if VP9 encoding was enabled at CallManager creation time)
-   * @param enableVp9Decode        if true, enable VP9 decoding (only possible if VP9 decoding was enabled at CallManager creation time)
-   * @param enableH265Encode        if true, enable H265 encoding (only possible if H265 encoding was enabled at CallManager creation time)
-   * @param enableH265Decode        if true, enable H265 decoding (only possible if H265 decoding was enabled at CallManager creation time)
+   * @param videoConfig            the video configuration for this Call; hardware codecs are additionally
+   *                               limited to what the device supports
    * @param dredDuration           if provided, client will encode DRED PLC for the period specified
    * @param enableCamera           if true, enable the local camera video track when created
    * @param statsIntervalSecs      if provided, changes the stats log interval
@@ -529,10 +540,7 @@ public class CallManager {
                                 boolean                        hideIp,
                                 DataMode                       dataMode,
                       @Nullable Integer                        audioLevelsIntervalMs,
-                                boolean                        enableVp9Encode,
-                                boolean                        enableVp9Decode,
-                                boolean                        enableH265Encode,
-                                boolean                        enableH265Decode,
+                      @NonNull  VideoConfig                    videoConfig,
                       @Nullable Byte                           dredDuration,
                                 boolean                        enableCamera,
                       @Nullable Integer                        statsIntervalSecs)
@@ -547,13 +555,18 @@ public class CallManager {
       }
     }
 
+    // Must be set before ringrtcProceed creates this call's codecs.
+    VideoConfig effectiveVideoConfig =
+        videoConfig.intersect(deviceVideoConfig);
+    directCallVideoConfig.set(effectiveVideoConfig);
+
     int audioLevelsIntervalMillis = audioLevelsIntervalMs == null ? 0 : audioLevelsIntervalMs;
     byte dredDurationByte = dredDuration == null ? 0 : dredDuration;
     CallConfig callConfig = new CallConfig(dataMode.ordinal(), dredDurationByte,
-            enableVp9Encode && videoConfig.isVp9EncodeEnabled(),
-            enableVp9Decode && videoConfig.isVp9DecodeEnabled(),
-            enableH265Encode && videoConfig.enableHardwareH265Encode,
-            enableH265Decode && videoConfig.enableHardwareH265Decode,
+            effectiveVideoConfig.isVp9EncodeEnabled(),
+            effectiveVideoConfig.isVp9DecodeEnabled(),
+            effectiveVideoConfig.enableHardwareH265Encode,
+            effectiveVideoConfig.enableHardwareH265Decode,
             statsIntervalSecs);
 
     CallContext callContext = new CallContext(callId, directFactory, localSink, remoteSink, camera);

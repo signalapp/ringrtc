@@ -6,7 +6,6 @@
 import org.signal.ringrtc.AudioConfig;
 import org.signal.ringrtc.CallException;
 import org.signal.ringrtc.CallManager;
-import org.signal.ringrtc.VideoConfig;
 
 import androidx.test.core.app.ApplicationProvider;
 import org.junit.After;
@@ -26,7 +25,7 @@ public class CallTestBase {
 
     protected CallManager createCallManager(CallManager.Observer observer) throws CallException {
         CallManager callManager =
-            CallManager.createCallManager(observer, null, new AudioConfig(), new VideoConfig());
+            CallManager.createCallManager(observer, null, new AudioConfig());
         if (callManager != null) {
             callManagers.add(callManager);
         }
