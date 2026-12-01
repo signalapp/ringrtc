@@ -1,5 +1,19 @@
 # Changelog
 
+## v2.77.0
+
+- android: update support for per-call codec flagging
+
+- ci: add a placeholder Bump Version workflow
+
+- Bump to webrtc 8037h (webrtc 8037g → 8037h)
+  - Comment out check that doesn't compile yet.
+  - Fix null deref in TurnPort::SendTo for addresses without a TurnEntry
+
+- Refactor PeerConnection creation into core (webrtc 8037f → 8037g)
+  - Rffi: refactor PeerConnection management into RingRTC
+  - iOS: Log the error code for setActive failure
+
 ## v2.76.0
 
 - WebRTC 8037f
