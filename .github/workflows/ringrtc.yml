@@ -109,13 +109,33 @@ jobs:
       run:
         shell: bash # as opposed to PowerShell
     steps:
-    - name: Install dependencies
+    - name: Install dependencies (macOS)
+      if: ${{ runner.os == 'macOS' }}
+      run: brew install coreutils
+    # Use a hash of apt-get install's download plan as the cache key.
+    - name: Add apt sources and prepare apt cache
+      id: apt
+      if: ${{ runner.os == 'Linux' }}
+      env:
+        PACKAGES: libpulse-dev libpulse0 pipewire
       run: |
-        if [[ "${{ runner.os }}" == "macOS" ]]; then
-          brew install coreutils
-        elif [[ "${{ runner.os }}" == "Linux" ]]; then
-          sudo add-apt-repository ppa:pipewire-debian/pipewire-upstream && sudo apt-get update && sudo apt-get install -y libpulse-dev libpulse0 pipewire && systemctl --user daemon-reload && systemctl --user --now enable pipewire pipewire-pulse
-        fi
+        sudo add-apt-repository -y ppa:pipewire-debian/pipewire-upstream
+        mkdir -p ~/apt-archives/partial
+        echo "packages=${PACKAGES}" >> "$GITHUB_OUTPUT"
+        echo "downloads=$(apt-get install --print-uris -qq ${PACKAGES} | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+    - name: Cache or restore apt downloads
+      if: ${{ runner.os == 'Linux' }}
+      uses: actions/cache@v5
+      with:
+        path: ~/apt-archives
+        key: apt-${{ matrix.os }}-${{ steps.apt.outputs.downloads }}
+    - name: Install apt packages
+      if: ${{ runner.os == 'Linux' }}
+      run: |
+        sudo apt-get install -y -o Dir::Cache::Archives="$HOME/apt-archives" ${{ steps.apt.outputs.packages }}
+        # chown so actions/cache can save the folder; apt makes parts of it root-only.
+        sudo chown -R "$(id -u):$(id -g)" ~/apt-archives
+        systemctl --user daemon-reload && systemctl --user --now enable pipewire pipewire-pulse
     - uses: actions/checkout@v6
     - uses: actions/setup-node@v6
       with:

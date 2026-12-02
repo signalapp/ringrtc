@@ -41,7 +41,7 @@ runs:
         mkdir -p "${install_dir}"
 
         echo "Downloading ${url}"
-        curl -fsSL --retry 3 --retry-delay 5 "${url}" -o "${install_dir}/protoc.zip"
+        curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors "${url}" -o "${install_dir}/protoc.zip"
         unzip -q "${install_dir}/protoc.zip" -d "${install_dir}"
 
         echo "${install_dir}/bin" >> "${GITHUB_PATH}"
