@@ -1,0 +1,82 @@
+#!/bin/bash
+
+#
+# Copyright 2026 Signal Messenger, LLC
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+
+set -euo pipefail
+
+usage()
+{
+    echo 'usage: update-changelog NEW_VERSION [PREVIOUS_VERSION]
+    Adds a CHANGELOG.md entry for NEW_VERSION listing the commits since the vPREVIOUS_VERSION tag,
+    or since the latest release tag if PREVIOUS_VERSION is not given. Versions have no leading "v".'
+}
+
+if [[ $# -lt 1 || $# -gt 2 || "$1" == "-h" || "$1" == "--help" ]]; then
+    usage
+    exit 1
+fi
+
+NEW_VERSION=$1
+PREVIOUS_VERSION=${2:-}
+
+set +u
+# shellcheck source=bin/env.sh
+. "$(dirname "$0")"/env.sh
+set -u
+cd "${PROJECT_DIR}"
+
+webrtc_version_at() {
+    git show "$1:config/version.properties" | sed -n 's/^webrtc\.version=//p'
+}
+
+# Prints the webrtc commits in FROM..TO. Uses a fresh repo per range, since a shallow fetch stops at FROM.
+webrtc_changes() {
+    local repo
+    repo=$(mktemp -d)
+    git init -q --bare "$repo"
+    git --git-dir="$repo" fetch -q --filter=tree:0 --shallow-exclude="$1" https://github.com/signalapp/webrtc.git "$2"
+    git --git-dir="$repo" log --format='  - %s' FETCH_HEAD
+    rm -rf "$repo"
+}
+
+if [[ -n "$PREVIOUS_VERSION" ]]; then
+    SINCE="v$PREVIOUS_VERSION"
+    if ! git rev-parse --verify --quiet "refs/tags/$SINCE" > /dev/null; then
+        echo "Tag $SINCE does not exist" >&2
+        exit 1
+    fi
+else
+    SINCE=$(git describe --tags --abbrev=0 --match 'v*')
+fi
+echo "Changelog covers commits since $SINCE"
+
+# Commits that changed webrtc.version get the webrtc commits they pulled in as sub-bullets.
+WEBRTC_UPDATES=$(git log -G '^webrtc\.version=' --format='%H' "$SINCE..HEAD" -- config/version.properties)
+
+ENTRY=$(mktemp)
+UPDATED=$(mktemp)
+trap 'rm -f "$ENTRY" "$UPDATED"' EXIT
+{
+    echo "## v$NEW_VERSION"
+    echo
+    for COMMIT in $(git log --format='%H' "$SINCE..HEAD"); do
+        SUBJECT=$(git log -1 --format='%s' "$COMMIT")
+        if grep -qx "$COMMIT" <<< "$WEBRTC_UPDATES"; then
+            FROM=$(webrtc_version_at "$COMMIT^")
+            TO=$(webrtc_version_at "$COMMIT")
+            echo "- $SUBJECT (webrtc $FROM → $TO)"
+            webrtc_changes "$FROM" "$TO"
+        else
+            echo "- $SUBJECT"
+        fi
+        echo
+    done
+} > "$ENTRY"
+cat "$ENTRY"
+
+# Insert the new entry after the "# Changelog" header and its blank line.
+{ head -n 2 CHANGELOG.md; cat "$ENTRY"; tail -n +3 CHANGELOG.md; } > "$UPDATED"
+cat "$UPDATED" > CHANGELOG.md

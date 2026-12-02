@@ -37,7 +37,7 @@ jobs:
         cache-workspaces: |
           .
           call_sim/docker/signaling_server
-    - run: shellcheck **/*.sh config/tools.properties bin/build-aar bin/build-desktop bin/build-ios bin/build-javadoc bin/build-rustdoc bin/check-ffi-version bin/check-swift-package bin/fetch-artifact bin/generate-ffi-header bin/gsync-webrtc bin/prepare-workspace bin/run-ios-tests bin/rust-lint-check src/rust/scripts/run-tests
+    - run: shellcheck **/*.sh config/tools.properties bin/build-aar bin/build-desktop bin/build-ios bin/build-javadoc bin/build-rustdoc bin/check-ffi-version bin/check-swift-package bin/fetch-artifact bin/generate-ffi-header bin/gsync-webrtc bin/prepare-workspace bin/run-ios-tests bin/rust-lint-check bin/update-changelog src/rust/scripts/run-tests
     # Skip the Python scripts not written with flake8 style. (Try not to add more.)
     # We ignore 503; it's contradictory with 504!
     # https://www.flake8rules.com/rules/W503.html, https://www.flake8rules.com/rules/W504.html

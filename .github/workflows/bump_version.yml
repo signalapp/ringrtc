@@ -15,5 +15,91 @@ on:
 jobs:
   bump_version:
     runs-on: ubuntu-latest
+    name: Bump version to v${{ inputs.version }}
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      NEW_VERSION: ${{ inputs.version }}
+      PREVIOUS_VERSION: ${{ inputs.previous_version }}
     steps:
-    - run: echo "Placeholder; the real workflow is in progress."
+      - name: Validate version
+        run: |
+          if ! [[ "$NEW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Version must be of the form MAJOR.MINOR.REVISION with no leading 'v', got '$NEW_VERSION'"
+            exit 1
+          fi
+          if [[ -n "$PREVIOUS_VERSION" && ! "$PREVIOUS_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Previous version must be of the form MAJOR.MINOR.REVISION with no leading 'v', got '$PREVIOUS_VERSION'"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          # Full history and tags are needed to build the changelog.
+          fetch-depth: 0
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          tools: cargo-about,cbindgen
+          cache: false
+
+      - name: Update Cargo.toml
+        run: sed -i "/^\[workspace\.package\]/,/^\[/ s/^version = \".*\"$/version = \"$NEW_VERSION\"/" Cargo.toml
+
+      - name: Update Cargo.lock
+        run: cargo update --workspace
+
+      - name: Update signaling_server Cargo.lock
+        run: cargo update --workspace
+        working-directory: call_sim/docker/signaling_server
+
+      - name: Update version.properties
+        run: |
+          IFS=. read -r MAJOR MINOR REVISION <<< "$NEW_VERSION"
+          sed -i \
+            -e "s/^ringrtc\.version\.major=.*/ringrtc.version.major=$MAJOR/" \
+            -e "s/^ringrtc\.version\.minor=.*/ringrtc.version.minor=$MINOR/" \
+            -e "s/^ringrtc\.version\.revision=.*/ringrtc.version.revision=$REVISION/" \
+            config/version.properties
+
+      - name: Update package.json and package-lock.json
+        run: npm version "$NEW_VERSION" --no-git-tag-version
+        working-directory: src/node
+
+      - name: Update FFI version marker
+        run: |
+          MARKER="ringrtcVersion_${NEW_VERSION//./_}"
+          sed -i -E "s/ringrtcVersion_[0-9]+_[0-9]+_[0-9]+/$MARKER/" \
+            src/rust/src/ios/api/call_manager_interface.rs \
+            src/ios/SignalRingRTC/SignalRingRTC/FFIVersion.swift
+          ./bin/generate-ffi-header
+          ./bin/check-ffi-version
+
+      - name: Regenerate acknowledgments
+        run: ./bin/regenerate_acknowledgments.sh
+
+      - name: Update CHANGELOG.md
+        run: ./bin/update-changelog "$NEW_VERSION" ${PREVIOUS_VERSION:+"$PREVIOUS_VERSION"}
+
+      - name: Show diff
+        run: git status && git diff --stat
+
+      - name: Create draft pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BRANCH="releases/v$NEW_VERSION"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git commit -am "Bump version to v$NEW_VERSION"
+          git push origin "$BRANCH"
+          if ! gh pr create --draft --base main --head "$BRANCH" \
+            --title "Bump version to v$NEW_VERSION" \
+            --body "Automated version bump to v$NEW_VERSION."; then
+            URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$BRANCH?quick_pull=1&title=Bump%20version%20to%20v$NEW_VERSION"
+            echo "::notice::Couldn't create the pull request. Open it as a draft here: $URL"
+            echo "Couldn't create the pull request. [Open it as a draft]($URL) from \`$BRANCH\`." >> "$GITHUB_STEP_SUMMARY"
+          fi
