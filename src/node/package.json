@@ -39,7 +39,7 @@
   "license": "AGPL-3.0-only",
   "dependencies": {
     "https-proxy-agent": "7.0.6",
-    "tar": "7.5.22"
+    "tar": "8.1.2"
   },
   "devDependencies": {
     "@types/chai": "5.2.3",
@@ -50,10 +50,10 @@
     "@types/sinon-chai": "^4.0.0",
     "chai": "6.2.2",
     "chai-as-promised": "8.0.2",
-    "electron": "42.3.0",
+    "electron": "42.11.18",
     "electron-mocha": "13.1.0",
     "lodash": "4.18.1",
-    "mocha": "11.7.6",
+    "mocha": "12.0.3",
     "oxlint": "1.65.0",
     "oxlint-tsgolint": "0.22.1",
     "prettier": "3.8.3",
@@ -64,10 +64,9 @@
     "typescript": "6.0.3"
   },
   "overrides": {
-    "mocha": {
-      "brace-expansion": "2.0.3",
-      "diff": "8.0.3",
-      "serialize-javascript": "7.0.5"
-    }
+    "diff": "9.0.0",
+    "glob": "15.0.0",
+    "minimatch": "11.0.10",
+    "serialize-javascript": "7.1.4"
   }
 }
