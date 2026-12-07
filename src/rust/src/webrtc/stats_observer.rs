@@ -131,6 +131,29 @@ fn compute_packets_per_second(packet_count: u32, seconds_elapsed: f32) -> f32 {
         .unwrap_or(0.0)
 }
 
+/// Formats a free-form string as a single CSV field (RFC 4180), so that stats
+/// lines can be parsed by CSV parsers. Values are written as-is unless they
+/// contain a comma, double quote, or line break, in which case they are
+/// wrapped in double quotes, and embedded double quotes are doubled.
+struct CsvField<'a>(&'a str);
+
+impl Display for CsvField<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        let value = self.0;
+        if !value.contains([',', '"', '\r', '\n']) {
+            return f.write_str(value);
+        }
+        f.write_str("\"")?;
+        for (i, part) in value.split('"').enumerate() {
+            if i > 0 {
+                f.write_str("\"\"")?;
+            }
+            f.write_str(part)?;
+        }
+        f.write_str("\"")
+    }
+}
+
 // Stays in sync with rffi type
 #[derive(Debug, Copy, Clone, Default)]
 #[repr(C)]
@@ -485,7 +508,7 @@ impl Display for VideoSenderStatsSnapshot {
             source_width,
             source_height,
         } = self;
-        let encoder_impl_str = encoder_implementation.as_deref().unwrap_or("ImplNone");
+        let encoder_impl_str = CsvField(encoder_implementation.as_deref().unwrap_or("ImplNone"));
         write!(
             f,
             "{},\
@@ -669,7 +692,7 @@ impl Display for VideoReceiverStatsSnapshot {
             codec,
             decoder_implementation,
         } = self;
-        let decoder_impl_str = decoder_implementation.as_deref().unwrap_or("ImplNone");
+        let decoder_impl_str = CsvField(decoder_implementation.as_deref().unwrap_or("ImplNone"));
         write!(
             f,
             "{},\
@@ -1551,4 +1574,29 @@ pub fn create_stats_observer(
 
     stats_observer.set_rffi(rffi_stats_observer);
     stats_observer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csv_field_plain_value_is_unchanged() {
+        assert_eq!(CsvField("libvpx").to_string(), "libvpx");
+        assert_eq!(CsvField("").to_string(), "");
+    }
+
+    #[test]
+    fn csv_field_with_comma_is_quoted() {
+        assert_eq!(
+            CsvField("SimulcastEncoderAdapter (libvpx, libvpx)").to_string(),
+            r#""SimulcastEncoderAdapter (libvpx, libvpx)""#
+        );
+    }
+
+    #[test]
+    fn csv_field_with_quote_is_escaped() {
+        assert_eq!(CsvField(r#"a"b"#).to_string(), r#""a""b""#);
+        assert_eq!(CsvField(r#""a, b""#).to_string(), r#""""a, b""""#);
+    }
 }
