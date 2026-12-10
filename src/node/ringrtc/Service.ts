@@ -128,6 +128,10 @@ class NativeCallManager {
   Native.cm_setOutgoingAudioMutedRemotely;
 (NativeCallManager.prototype as any).sendRemoteMuteRequest =
   Native.cm_sendRemoteMuteRequest;
+(NativeCallManager.prototype as any).setIncomingAudioMuted =
+  Native.cm_setIncomingAudioMuted;
+(NativeCallManager.prototype as any).setIncomingAudioVolume =
+  Native.cm_setIncomingAudioVolume;
 (NativeCallManager.prototype as any).setOutgoingVideoMuted =
   Native.cm_setOutgoingVideoMuted;
 (NativeCallManager.prototype as any).setOutgoingGroupCallVideoIsScreenShare =
@@ -2896,6 +2900,18 @@ export class GroupCall {
   }
 
   // Called by UI
+  setIncomingAudioMuted(demuxId: number, muted: boolean): void {
+    this.logInfo(`setIncomingAudioMuted: ${demuxId} ${muted}`);
+    this._callManager.setIncomingAudioMuted(this._clientId, demuxId, muted);
+  }
+
+  // Called by UI
+  setIncomingAudioVolume(demuxId: number, volume: number): void {
+    this.logInfo(`setIncomingAudioVolume: ${demuxId} ${volume}`);
+    this._callManager.setIncomingAudioVolume(this._clientId, demuxId, volume);
+  }
+
+  // Called by UI
   react(value: string): void {
     this._callManager.groupReact(this._clientId, value);
   }
@@ -3401,6 +3417,16 @@ export type CallManager = {
     source: number
   ): void;
   sendRemoteMuteRequest(clientId: GroupCallClientId, target: number): void;
+  setIncomingAudioMuted(
+    clientId: GroupCallClientId,
+    demuxId: number,
+    muted: boolean
+  ): void;
+  setIncomingAudioVolume(
+    clientId: GroupCallClientId,
+    demuxId: number,
+    volume: number
+  ): void;
   setOutgoingVideoMuted(clientId: GroupCallClientId, muted: boolean): void;
   setPresenting(clientId: GroupCallClientId, presenting: boolean): void;
   setOutgoingGroupCallVideoIsScreenShare(

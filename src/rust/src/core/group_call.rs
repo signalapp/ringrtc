@@ -4,6 +4,7 @@
 //
 
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
     convert::TryInto,
     hash::{Hash, Hasher},
@@ -42,6 +43,7 @@ use crate::{
         call_summary::{CallSummary, GroupCallSummary},
         crypto::{self as frame_crypto, DecryptionErrorStats},
         endorsements::{EndorsementUpdateError, EndorsementUpdateResultRef, EndorsementsCache},
+        incoming_audio_volume::{self, IncomingAudioVolume},
         signaling,
         util::uuid_to_string,
     },
@@ -221,6 +223,88 @@ const STOPPED_SPEAKING_DURATION: Duration = Duration::from_secs(3);
 // Amount of "continuous" speech (i.e., with gaps no longer than `STOPPED_SPEAKING_DURATION`)
 // after which we suggest lowering a raised hand.
 const MIN_SPEAKING_HAND_LOWER: Duration = Duration::from_secs(5);
+
+// Audio that is muted on this device only (see Client::set_incoming_audio_muted) is never
+// decoded, so WebRTC measures no level for it. Whether such a device is still sending sound is
+// worked out from the sizes of its (undecryptable) frames instead. Group calls send Opus with
+// DTX: during silence, WebRTC's Opus encoder sends at most one frame of 2 bytes or less when
+// silence starts, plus an occasional comfort-noise update (about every 400ms). While there is
+// sound, it sends a full-size frame every packet time (20 or 60ms).
+//
+// Frames of this many plaintext bytes or fewer are DTX (silence) frames.
+const OPUS_DTX_MAX_FRAME_SIZE: usize = 2;
+// Sound frames closer together than this count as one run of sound. Isolated comfort-noise
+// updates are much further apart.
+const MUTED_SOUND_MAX_FRAME_GAP: Duration = Duration::from_millis(150);
+// A run of sound frames must last this long before the device counts as making sound, so that
+// a single comfort-noise update doesn't.
+const MUTED_SOUND_MIN_RUN: Duration = Duration::from_millis(100);
+// How long after its last sound frame a device still counts as making sound.
+const MUTED_SOUND_LINGER: Duration = Duration::from_millis(250);
+// The audio level reported for a muted device while it is making sound. Apps show it like any
+// other speaking level (in Desktop's grading, this is the second-highest step).
+const MUTED_SOUND_LEVEL: AudioLevel = 8000;
+
+/// Tracks whether a remote device whose audio is muted on this device only is still sending
+/// sound, from the sizes and timing of its audio frames.
+#[derive(Debug, Default)]
+struct MutedIncomingAudio {
+    // When the current run of sound frames started.
+    sound_started: Option<Instant>,
+    // When the latest sound frame arrived.
+    last_sound: Option<Instant>,
+}
+
+impl MutedIncomingAudio {
+    fn note_frame(&mut self, plaintext_size: usize, now: Instant) {
+        if plaintext_size <= OPUS_DTX_MAX_FRAME_SIZE {
+            return;
+        }
+        let continues_run = self
+            .last_sound
+            .is_some_and(|last| now.saturating_duration_since(last) <= MUTED_SOUND_MAX_FRAME_GAP);
+        if !continues_run {
+            self.sound_started = Some(now);
+        }
+        self.last_sound = Some(now);
+    }
+
+    fn is_making_sound(&self, now: Instant) -> bool {
+        match (self.sound_started, self.last_sound) {
+            (Some(started), Some(last)) => {
+                now.saturating_duration_since(last) <= MUTED_SOUND_LINGER
+                    && last.saturating_duration_since(started) >= MUTED_SOUND_MIN_RUN
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Replaces the levels WebRTC measured for devices muted on this device only (always silence,
+/// because their audio isn't decoded) with whether they are still sending sound.
+fn report_sound_from_muted_devices(
+    muted: &HashMap<DemuxId, MutedIncomingAudio>,
+    received_levels: &mut [ReceivedAudioLevel],
+    now: Instant,
+) {
+    for received in received_levels {
+        if let Some(muted_audio) = muted.get(&received.demux_id) {
+            received.level = if muted_audio.is_making_sound(now) {
+                MUTED_SOUND_LEVEL
+            } else {
+                0
+            };
+        }
+    }
+}
+
+thread_local! {
+    // WebRTC asks for a frame's plaintext buffer size and then decrypts it, one
+    // right after the other on the same thread, but only says whether the frame
+    // is audio when asking for the size. This carries that over to the decrypt,
+    // for audio frames whose volume is changed on this device.
+    static FRAME_TO_CHANGE_VOLUME: Cell<Option<DemuxId>> = const { Cell::new(None) };
+}
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum SpeechEvent {
@@ -971,6 +1055,14 @@ pub struct Client {
     // because WebRTC calls back to the PeerConnectionObserver
     // synchronously.
     frame_crypto_context: Arc<CallMutex<frame_crypto::Context>>,
+    // Remote devices whose incoming audio is muted on this device only.
+    // Like frame_crypto_context, this lives outside the actor state because
+    // WebRTC checks it synchronously, through the PeerConnectionObserver,
+    // for every incoming audio frame.
+    incoming_audio_mutes: Arc<CallMutex<HashMap<DemuxId, MutedIncomingAudio>>>,
+    // Remote devices whose incoming audio is louder or quieter on this device
+    // only. Also checked for every incoming audio frame.
+    incoming_audio_volumes: Arc<CallMutex<HashMap<DemuxId, IncomingAudioVolume>>>,
     actor: Actor<State>,
 }
 
@@ -1153,6 +1245,9 @@ struct State {
     // We have to put this inside the actor state also because
     // we change the keys from within the actor.
     frame_crypto_context: Arc<CallMutex<frame_crypto::Context>>,
+
+    // Shared with Client: the actor reads it when it reports audio levels.
+    incoming_audio_mutes: Arc<CallMutex<HashMap<DemuxId, MutedIncomingAudio>>>,
 
     // If we receive a media key before we know about the remote device,
     // we store it here until we do know about the remote device.
@@ -1346,6 +1441,11 @@ impl Client {
             "Frame encryption context",
         ));
         let frame_crypto_context_for_outside_actor = frame_crypto_context.clone();
+        let incoming_audio_mutes = Arc::new(CallMutex::new(
+            HashMap::new(),
+            "Incoming audio muted on this device",
+        ));
+        let incoming_audio_mutes_for_outside_actor = incoming_audio_mutes.clone();
         let client = Self {
             client_id,
             group_id: group_id.clone(),
@@ -1456,6 +1556,7 @@ impl Client {
                     group_send_endorsement_cache,
 
                     frame_crypto_context,
+                    incoming_audio_mutes,
                     pending_media_receive_keys: Vec::new(),
                     media_send_key_rotation_state: KeyRotationState::Applied,
 
@@ -1484,6 +1585,11 @@ impl Client {
                 })
             })?,
             frame_crypto_context: frame_crypto_context_for_outside_actor,
+            incoming_audio_mutes: incoming_audio_mutes_for_outside_actor,
+            incoming_audio_volumes: Arc::new(CallMutex::new(
+                HashMap::new(),
+                "Incoming audio volumes on this device",
+            )),
         };
 
         // After we have the actor, we can initialize the observer implementations,
@@ -1645,7 +1751,13 @@ impl Client {
             (state.audio_levels_interval, state.next_audio_levels_time)
             && now >= next_audio_levels_time
         {
-            let (captured_level, received_levels) = state.peer_connection.get_audio_levels();
+            let (captured_level, mut received_levels) = state.peer_connection.get_audio_levels();
+            // Muted devices decode to silence, so their level is filled in here.
+            report_sound_from_muted_devices(
+                &state.incoming_audio_mutes.lock_or_ignore_poison(),
+                &mut received_levels,
+                now,
+            );
             state
                 .observer
                 .handle_audio_levels(state.client_id, captured_level, received_levels);
@@ -2226,6 +2338,98 @@ impl Client {
         self.actor.send(move |state| {
             Self::set_outgoing_audio_muted_inner(state, true, Some(source));
         });
+    }
+
+    /// Silences (or restores) the incoming audio of one remote device on this
+    /// device only. Nothing is sent to the SFU or to the remote device.
+    ///
+    /// While a device is muted, its audio frames are given a zero-sized
+    /// plaintext buffer, so they fail to decrypt, and WebRTC treats an audio
+    /// frame that fails to decrypt as silence. Video is not affected.
+    ///
+    /// The audio levels reported for a muted device say whether it is still
+    /// sending sound (see MutedIncomingAudio), so the app can show that they
+    /// are talking even though nothing is played.
+    pub fn set_incoming_audio_muted(&self, demux_id: DemuxId, muted: bool) {
+        debug!(
+            "group_call::Client(outer)::set_incoming_audio_muted(client_id: {}, demux_id: {}, muted: {})",
+            self.client_id, demux_id, muted
+        );
+        let mut mutes = self.incoming_audio_mutes.lock_or_ignore_poison();
+        if muted {
+            mutes.entry(demux_id).or_default();
+        } else {
+            mutes.remove(&demux_id);
+        }
+    }
+
+    /// Called for every incoming audio frame. If the sending device is muted on
+    /// this device, records the frame's size for the "still making sound"
+    /// signal and returns true.
+    fn note_incoming_audio_frame(&self, demux_id: DemuxId, plaintext_size: usize) -> bool {
+        match self
+            .incoming_audio_mutes
+            .lock_or_ignore_poison()
+            .get_mut(&demux_id)
+        {
+            Some(muted_audio) => {
+                muted_audio.note_frame(plaintext_size, Instant::now());
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Makes the incoming audio of one remote device louder or quieter on this
+    /// device only. 1.0 is the original volume; the most is
+    /// incoming_audio_volume::MAX_VOLUME. Nothing is sent to the SFU or to the
+    /// remote device.
+    ///
+    /// While the volume isn't 1.0, each of the device's audio frames is decoded,
+    /// scaled and encoded again as it is decrypted (see IncomingAudioVolume).
+    pub fn set_incoming_audio_volume(&self, demux_id: DemuxId, volume: f32) {
+        debug!(
+            "group_call::Client(outer)::set_incoming_audio_volume(client_id: {}, demux_id: {}, volume: {})",
+            self.client_id, demux_id, volume
+        );
+        let volume = if volume.is_finite() {
+            volume.clamp(0.0, incoming_audio_volume::MAX_VOLUME)
+        } else {
+            1.0
+        };
+        let mut volumes = self.incoming_audio_volumes.lock_or_ignore_poison();
+        match volumes.get_mut(&demux_id) {
+            Some(existing) => existing.set_volume(volume),
+            None if volume != 1.0 => {
+                volumes.insert(demux_id, IncomingAudioVolume::new(volume));
+            }
+            None => {}
+        }
+    }
+
+    fn has_incoming_audio_volume(&self, demux_id: DemuxId) -> bool {
+        self.incoming_audio_volumes
+            .lock_or_ignore_poison()
+            .contains_key(&demux_id)
+    }
+
+    /// Rewrites a decrypted audio frame at the device's volume on this device and
+    /// returns its new length.
+    fn change_incoming_audio_volume(
+        &self,
+        demux_id: DemuxId,
+        frame: &mut [u8],
+        len: usize,
+    ) -> usize {
+        let mut volumes = self.incoming_audio_volumes.lock_or_ignore_poison();
+        let Some(volume) = volumes.get_mut(&demux_id) else {
+            return len;
+        };
+        let len = volume.process(frame, len);
+        if volume.is_unchanged() {
+            volumes.remove(&demux_id);
+        }
+        len
     }
 
     pub fn send_remote_mute_request(&self, target: DemuxId) {
@@ -5461,11 +5665,27 @@ impl PeerConnectionObserverTrait for PeerConnectionObserverImpl {
 
     fn get_media_plaintext_buffer_size(
         &mut self,
-        _track_id: u32,
-        _is_audio: bool,
+        track_id: u32,
+        is_audio: bool,
         ciphertext_size: usize,
     ) -> usize {
-        Client::get_plaintext_buffer_size(ciphertext_size)
+        FRAME_TO_CHANGE_VOLUME.set(None);
+        let plaintext_size = Client::get_plaintext_buffer_size(ciphertext_size);
+        if is_audio && let Some(client) = &self.client {
+            if client.note_incoming_audio_frame(track_id, plaintext_size) {
+                // This remote device's audio is muted on this device only. A
+                // zero-sized buffer makes the following decrypt_media call fail,
+                // and WebRTC treats an audio frame that fails to decrypt as a
+                // silent frame (see ChannelReceive::ReceivePacket).
+                return 0;
+            }
+            if client.has_incoming_audio_volume(track_id) {
+                // Leave room for the frame encoded again at the new volume.
+                FRAME_TO_CHANGE_VOLUME.set(Some(track_id));
+                return plaintext_size.max(incoming_audio_volume::MAX_FRAME_SIZE);
+            }
+        }
+        plaintext_size
     }
 
     // See comment on FRAME_ENCRYPTION_FOOTER_LEN for more details on the format
@@ -5477,7 +5697,15 @@ impl PeerConnectionObserverTrait for PeerConnectionObserverImpl {
     ) -> Result<usize> {
         if let Some(client) = &self.client {
             let remote_demux_id = track_id;
-            client.decrypt_media(remote_demux_id, ciphertext, plaintext_buffer)
+            let len = client.decrypt_media(remote_demux_id, ciphertext, plaintext_buffer)?;
+            if FRAME_TO_CHANGE_VOLUME.take() == Some(remote_demux_id) {
+                return Ok(client.change_incoming_audio_volume(
+                    remote_demux_id,
+                    plaintext_buffer,
+                    len,
+                ));
+            }
+            Ok(len)
         } else {
             warn!("Call isn't setup yet!  Can't decrypt");
             Err(RingRtcError::FailedToDecrypt.into())
@@ -6734,6 +6962,300 @@ mod tests {
 
         client1.disconnect_and_wait_until_ended();
         client2.disconnect_and_wait_until_ended();
+    }
+
+    #[test]
+    fn incoming_audio_muted_locally() {
+        // Runs a frame through the same two observer calls that WebRTC's frame
+        // decryptor makes: ask for the plaintext buffer size, then decrypt.
+        fn receive(
+            observer: &mut PeerConnectionObserverImpl,
+            sender_demux_id: DemuxId,
+            is_audio: bool,
+            ciphertext: &[u8],
+        ) -> Result<Vec<u8>> {
+            let size = observer.get_media_plaintext_buffer_size(
+                sender_demux_id,
+                is_audio,
+                ciphertext.len(),
+            );
+            let mut plaintext = vec![0; size];
+            let written = observer.decrypt_media(sender_demux_id, ciphertext, &mut plaintext)?;
+            plaintext.truncate(written);
+            Ok(plaintext)
+        }
+
+        let mut client1 = TestClient::new(vec![1], 1);
+        client1.connect_join_and_wait_until_joined();
+        let client2 = TestClient::new(vec![2], 2);
+        client2.connect_join_and_wait_until_joined();
+        let mut client3 = TestClient::new(vec![3], 3);
+        client3.connect_join_and_wait_until_joined();
+        set_group_and_wait_until_applied(&[&client1, &client2, &client3]);
+
+        // client2 receives media from client1 and client3.
+        let (mut observer, _peer_connection_observer) =
+            PeerConnectionObserverImpl::uninitialized(None).unwrap();
+        observer.initialize(client2.client.clone());
+
+        let plaintext = &b"Fake Media"[..];
+        assert_eq!(
+            plaintext,
+            receive(
+                &mut observer,
+                1,
+                true,
+                &client1.encrypt_media(plaintext).unwrap()
+            )
+            .unwrap()
+        );
+
+        client2.client.set_incoming_audio_muted(1, true);
+
+        // client1's audio no longer decrypts, which WebRTC plays as silence...
+        assert!(
+            receive(
+                &mut observer,
+                1,
+                true,
+                &client1.encrypt_media(plaintext).unwrap()
+            )
+            .is_err()
+        );
+        // ...but client1's video still does...
+        assert_eq!(
+            plaintext,
+            receive(
+                &mut observer,
+                1,
+                false,
+                &client1.encrypt_media(plaintext).unwrap()
+            )
+            .unwrap()
+        );
+        // ...and so does everyone else's audio.
+        assert_eq!(
+            plaintext,
+            receive(
+                &mut observer,
+                3,
+                true,
+                &client3.encrypt_media(plaintext).unwrap()
+            )
+            .unwrap()
+        );
+        // Only the muted device's frames are tracked for the "still making sound" signal.
+        {
+            let mutes = client2.client.incoming_audio_mutes.lock_or_ignore_poison();
+            assert!(mutes[&1].last_sound.is_some());
+            assert!(!mutes.contains_key(&3));
+        }
+
+        client2.client.set_incoming_audio_muted(1, false);
+        assert!(
+            client2
+                .client
+                .incoming_audio_mutes
+                .lock_or_ignore_poison()
+                .is_empty()
+        );
+        assert_eq!(
+            plaintext,
+            receive(
+                &mut observer,
+                1,
+                true,
+                &client1.encrypt_media(plaintext).unwrap()
+            )
+            .unwrap()
+        );
+
+        client1.disconnect_and_wait_until_ended();
+        client2.disconnect_and_wait_until_ended();
+        client3.disconnect_and_wait_until_ended();
+    }
+
+    #[test]
+    fn incoming_audio_volume_locally() {
+        // Like WebRTC's frame decryptor: ask for the plaintext buffer size, then
+        // decrypt. Returns the buffer size asked for and the decrypted frame.
+        fn receive(
+            observer: &mut PeerConnectionObserverImpl,
+            sender_demux_id: DemuxId,
+            is_audio: bool,
+            ciphertext: &[u8],
+        ) -> (usize, Vec<u8>) {
+            let size = observer.get_media_plaintext_buffer_size(
+                sender_demux_id,
+                is_audio,
+                ciphertext.len(),
+            );
+            let mut plaintext = vec![0; size];
+            let written = observer
+                .decrypt_media(sender_demux_id, ciphertext, &mut plaintext)
+                .unwrap();
+            plaintext.truncate(written);
+            (size, plaintext)
+        }
+
+        let mut client1 = TestClient::new(vec![1], 1);
+        client1.connect_join_and_wait_until_joined();
+        let client2 = TestClient::new(vec![2], 2);
+        client2.connect_join_and_wait_until_joined();
+        set_group_and_wait_until_applied(&[&client1, &client2]);
+
+        let (mut observer, _peer_connection_observer) =
+            PeerConnectionObserverImpl::uninitialized(None).unwrap();
+        observer.initialize(client2.client.clone());
+
+        let plaintext = &b"Fake Media"[..];
+        let normal_size = plaintext.len();
+
+        client2.client.set_incoming_audio_volume(1, 0.5);
+
+        // Audio gets room to be encoded again. These test builds have no Opus, so
+        // the frame itself comes through unchanged.
+        let (size, received) = receive(
+            &mut observer,
+            1,
+            true,
+            &client1.encrypt_media(plaintext).unwrap(),
+        );
+        assert_eq!(size, incoming_audio_volume::MAX_FRAME_SIZE);
+        assert_eq!(received, plaintext);
+
+        // Video from the same device is left alone.
+        let (size, received) = receive(
+            &mut observer,
+            1,
+            false,
+            &client1.encrypt_media(plaintext).unwrap(),
+        );
+        assert_eq!(size, normal_size);
+        assert_eq!(received, plaintext);
+
+        // Out of range or invalid volumes are kept in range.
+        client2.client.set_incoming_audio_volume(1, 5.0);
+        client2.client.set_incoming_audio_volume(1, f32::NAN);
+        assert!(client2.client.has_incoming_audio_volume(1));
+
+        // Back to normal: the next frame finishes the change, then frames are left alone.
+        client2.client.set_incoming_audio_volume(1, 1.0);
+        receive(
+            &mut observer,
+            1,
+            true,
+            &client1.encrypt_media(plaintext).unwrap(),
+        );
+        assert!(!client2.client.has_incoming_audio_volume(1));
+        let (size, _) = receive(
+            &mut observer,
+            1,
+            true,
+            &client1.encrypt_media(plaintext).unwrap(),
+        );
+        assert_eq!(size, normal_size);
+
+        // Setting 1.0 when nothing was changed adds nothing.
+        client2.client.set_incoming_audio_volume(1, 1.0);
+        assert!(!client2.client.has_incoming_audio_volume(1));
+
+        client1.disconnect_and_wait_until_ended();
+        client2.disconnect_and_wait_until_ended();
+    }
+
+    // An Opus frame with sound in a group call: 32 kbps for 20 ms.
+    const SOUND_FRAME_SIZE: usize = 80;
+
+    #[test]
+    fn muted_incoming_audio_needs_a_run_of_sound_frames() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut audio = MutedIncomingAudio::default();
+        assert!(!audio.is_making_sound(start));
+
+        // 20 ms frames: sound once they have kept coming for 100 ms.
+        for i in 0..=4 {
+            audio.note_frame(SOUND_FRAME_SIZE, start + ms(20 * i));
+            assert!(!audio.is_making_sound(start + ms(20 * i)), "frame {i}");
+        }
+        audio.note_frame(SOUND_FRAME_SIZE, start + ms(100));
+        assert!(audio.is_making_sound(start + ms(100)));
+
+        // It lingers briefly after the last frame, then stops.
+        assert!(audio.is_making_sound(start + ms(350)));
+        assert!(!audio.is_making_sound(start + ms(351)));
+
+        // After a pause, a new run has to build up again.
+        audio.note_frame(SOUND_FRAME_SIZE, start + ms(600));
+        assert!(!audio.is_making_sound(start + ms(600)));
+        audio.note_frame(SOUND_FRAME_SIZE, start + ms(700));
+        assert!(audio.is_making_sound(start + ms(700)));
+    }
+
+    #[test]
+    fn muted_incoming_audio_with_60ms_frames() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut audio = MutedIncomingAudio::default();
+        audio.note_frame(3 * SOUND_FRAME_SIZE, start);
+        audio.note_frame(3 * SOUND_FRAME_SIZE, start + ms(60));
+        assert!(!audio.is_making_sound(start + ms(60)));
+        audio.note_frame(3 * SOUND_FRAME_SIZE, start + ms(120));
+        assert!(audio.is_making_sound(start + ms(120)));
+    }
+
+    #[test]
+    fn muted_incoming_audio_ignores_silence() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut audio = MutedIncomingAudio::default();
+
+        // DTX frames (2 bytes or less) never count, however often they come.
+        for i in 0..50 {
+            audio.note_frame(1, start + ms(20 * i));
+            audio.note_frame(OPUS_DTX_MAX_FRAME_SIZE, start + ms(20 * i + 10));
+            assert!(!audio.is_making_sound(start + ms(20 * i + 10)));
+        }
+
+        // Comfort noise updates are full frames, but only one every 400 ms.
+        for i in 0..10 {
+            audio.note_frame(SOUND_FRAME_SIZE, start + ms(1000 + 400 * i));
+            assert!(!audio.is_making_sound(start + ms(1000 + 400 * i)));
+        }
+    }
+
+    #[test]
+    fn sound_from_muted_devices_replaces_their_levels() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut talking = MutedIncomingAudio::default();
+        for i in 0..=10 {
+            talking.note_frame(SOUND_FRAME_SIZE, start + ms(20 * i));
+        }
+        let muted = HashMap::from([(1, talking), (2, MutedIncomingAudio::default())]);
+
+        let mut received_levels = vec![
+            ReceivedAudioLevel {
+                demux_id: 1,
+                level: 0,
+            },
+            ReceivedAudioLevel {
+                demux_id: 2,
+                level: 0,
+            },
+            ReceivedAudioLevel {
+                demux_id: 3,
+                level: 1234,
+            },
+        ];
+        report_sound_from_muted_devices(&muted, &mut received_levels, start + ms(200));
+        let levels: Vec<_> = received_levels.iter().map(|r| r.level).collect();
+        assert_eq!(levels, vec![MUTED_SOUND_LEVEL, 0, 1234]);
+
+        report_sound_from_muted_devices(&muted, &mut received_levels, start + ms(1000));
+        let levels: Vec<_> = received_levels.iter().map(|r| r.level).collect();
+        assert_eq!(levels, vec![0, 0, 1234]);
     }
 
     #[test]

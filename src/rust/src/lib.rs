@@ -49,6 +49,7 @@ pub mod core {
     pub mod endorsements;
     pub mod endpoint;
     pub mod group_call;
+    pub mod incoming_audio_volume;
     pub mod platform;
     pub mod signaling;
     pub mod util;

@@ -3531,6 +3531,8 @@ where
     forward_group_call_api!(set_outgoing_audio_muted(muted: bool));
     forward_group_call_api!(set_outgoing_audio_muted_remotely(source: DemuxId));
     forward_group_call_api!(send_remote_mute_request(target: DemuxId));
+    forward_group_call_api!(set_incoming_audio_muted(demux_id: DemuxId, muted: bool));
+    forward_group_call_api!(set_incoming_audio_volume(demux_id: DemuxId, volume: f32));
     forward_group_call_api!(set_outgoing_video_muted(muted: bool));
     forward_group_call_api!(set_presenting(presenting: bool));
     forward_group_call_api!(set_sharing_screen(sharing_screen: bool));

@@ -1825,6 +1825,38 @@ fn sendRemoteMuteRequest(mut cx: FunctionContext) -> JsResult<JsValue> {
 }
 
 #[allow(non_snake_case)]
+fn setIncomingAudioMuted(mut cx: FunctionContext) -> JsResult<JsValue> {
+    let client_id = cx.argument::<JsNumber>(0)?.value(&mut cx) as group_call::ClientId;
+    let demux_id = cx.argument::<JsNumber>(1)?.value(&mut cx) as DemuxId;
+    let muted = cx.argument::<JsBoolean>(2)?.value(&mut cx);
+
+    with_call_endpoint(&mut cx, |endpoint| {
+        endpoint
+            .call_manager
+            .set_incoming_audio_muted(client_id, demux_id, muted);
+        Ok(())
+    })
+    .or_else(|err: anyhow::Error| cx.throw_error(format!("{}", err)))?;
+    Ok(cx.undefined().upcast())
+}
+
+#[allow(non_snake_case)]
+fn setIncomingAudioVolume(mut cx: FunctionContext) -> JsResult<JsValue> {
+    let client_id = cx.argument::<JsNumber>(0)?.value(&mut cx) as group_call::ClientId;
+    let demux_id = cx.argument::<JsNumber>(1)?.value(&mut cx) as DemuxId;
+    let volume = cx.argument::<JsNumber>(2)?.value(&mut cx) as f32;
+
+    with_call_endpoint(&mut cx, |endpoint| {
+        endpoint
+            .call_manager
+            .set_incoming_audio_volume(client_id, demux_id, volume);
+        Ok(())
+    })
+    .or_else(|err: anyhow::Error| cx.throw_error(format!("{}", err)))?;
+    Ok(cx.undefined().upcast())
+}
+
+#[allow(non_snake_case)]
 fn setOutgoingVideoMuted(mut cx: FunctionContext) -> JsResult<JsValue> {
     let client_id = cx.argument::<JsNumber>(0)?.value(&mut cx) as group_call::ClientId;
     let muted = cx.argument::<JsBoolean>(1)?.value(&mut cx);
@@ -3479,6 +3511,8 @@ fn register(mut cx: ModuleContext) -> NeonResult<()> {
         setOutgoingAudioMutedRemotely,
     )?;
     cx.export_function("cm_sendRemoteMuteRequest", sendRemoteMuteRequest)?;
+    cx.export_function("cm_setIncomingAudioMuted", setIncomingAudioMuted)?;
+    cx.export_function("cm_setIncomingAudioVolume", setIncomingAudioVolume)?;
     cx.export_function("cm_setOutgoingVideoMuted", setOutgoingVideoMuted)?;
     cx.export_function("cm_setPresenting", setPresenting)?;
     cx.export_function(
