@@ -16,7 +16,6 @@ SMALL_CORRECTNESS_TESTS="examples_unittests \
   webrtc_lib_link_test \
   time_delta_rs_unittests \
   timestamp_rs_unittests \
-  audio_decoder_unittests \
   voip_unittests \
   neteq_pcmu_quality_test \
   neteq_pcm16b_quality_test \
@@ -32,20 +31,21 @@ SMALL_CORRECTNESS_TESTS="examples_unittests \
   rtc_media_unittests \
   common_video_unittests \
   webrtc_nonparallel_tests \
-  audio_engine_tests"
+  audio_engine_tests \
+  modules_unittests"
 
-# Tests that take > 1 minutes.
+# Tests that take > 1 minute.
 MEDIUM_CORRECTNESS_TESTS="rtc_unittests \
   rtc_p2p_unittests \
+  audio_coding_unittests \
   slow_peer_connection_unittests \
-  webrtc_opus_fec_test \
-  modules_tests \
   peerconnection_unittests \
   test_support_unittests"
 
-# Tests that take > 5 minutes
-LARGE_CORRECTNESS_TESTS="modules_unittests \
-  video_tests \
+# Tests that take > 10 minutes
+# video_tests: 17m5s
+# svc_tests: 60m (!)
+LARGE_CORRECTNESS_TESTS="video_tests \
   svc_tests"
 
 PERF_TESTS="audio_codec_speed_tests \

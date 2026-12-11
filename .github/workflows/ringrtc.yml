@@ -112,6 +112,9 @@ jobs:
     - name: Install dependencies (macOS)
       if: ${{ runner.os == 'macOS' }}
       run: brew install coreutils
+    - name: Install dependencies (Windows)
+      if: ${{ runner.os == 'Windows' }}
+      run: choco install zip unzip
     # Use a hash of apt-get install's download plan as the cache key.
     - name: Add apt sources and prepare apt cache
       id: apt
@@ -201,6 +204,9 @@ jobs:
         elif [[ "${{ runner.os }}" == "Linux" ]]; then
           sudo apt-get update && sudo apt-get install -y libpulse-dev
         fi
+    - name: Install dependencies (Windows)
+      if: ${{ runner.os == 'Windows' }}
+      run: choco install zip unzip
     - uses: actions/checkout@v6
     - uses: actions/setup-node@v6
       with:

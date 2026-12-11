@@ -26,9 +26,14 @@ case "$1" in
     windows)
         WEBRTC_PLATFORM="windows"
         ;;
-      desktop)
-        echo "Using platform $HOST_PLATFORM"
-        WEBRTC_PLATFORM="$HOST_PLATFORM"
+    desktop)
+        if [ "$HOST_PLATFORM" = "linux" ]; then
+          echo "Using platform unix"
+          WEBRTC_PLATFORM="unix"
+        else
+          echo "Using platform $HOST_PLATFORM"
+          WEBRTC_PLATFORM="$HOST_PLATFORM"
+        fi
         ;;
     *)
         echo "ERROR: Unknown platform type: $1"

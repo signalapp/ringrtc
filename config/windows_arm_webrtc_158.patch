@@ -1,0 +1,8 @@
+60a61,63
+> #ifdef __cplusplus
+> extern "C" {
+> #endif
+63a67,69
+> #ifdef __cplusplus
+> }
+> #endif

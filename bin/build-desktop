@@ -178,6 +178,16 @@ then
       # https://chromium-review.googlesource.com/c/chromium/src/+/5938657
       # Comment out the line that enables experimental crel.
       sed -i '/^[^#].*--allow-experimental-crel/ s/^/#/' src/webrtc/src/build/config/compiler/BUILD.gn
+    # Work around an issue with the version of Clang in 158 (fixed in 160)
+    elif [ "${HOST_PLATFORM}" = "windows" ] && [ "${TARGET_ARCH}" = "arm64" ]
+    then
+      if sha256sum --check config/windows_arm_webrtc_158_file_checksum.txt
+      then
+        patch src/webrtc/src/third_party/llvm-build/Release+Asserts/lib/clang/24/include/arm_vector_types.h \
+          config/windows_arm_webrtc_158.patch
+      else
+        echo "arm_vector_types.h hash didn't match, skipping patch."
+      fi
     fi
 
     (
