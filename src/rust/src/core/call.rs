@@ -586,6 +586,7 @@ where
             Duration::from_secs(call_config.call_summary_time_limit_secs as u64),
             Duration::from_secs(call_config.stats_interval_secs as u64),
         );
+        self.call_summary.set_call_config(&call_config);
 
         let mut call_manager = self.call_manager()?;
 

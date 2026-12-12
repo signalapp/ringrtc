@@ -22,6 +22,8 @@
 
 #define MAC_SIZE_BYTES 16
 
+#define AUDIO_ADAPTATION_VERSION 1
+
 /**
  * Rust version of WebRTC AdapterType
  */
@@ -636,6 +638,7 @@ typedef struct AppOptionalUInt16 {
 typedef struct AppCallConfig {
     int32_t dataMode;
     uint8_t dredDuration;
+    bool enableAdaptation;
     bool enableVp9Encode;
     bool enableVp9Decode;
     bool enableH265Encode;
@@ -858,7 +861,7 @@ typedef struct RffiAudioEncoderConfig {
     int32_t max_bitrate_bps;
     int32_t bandwidth;
     int32_t complexity;
-    int32_t adaptation;
+    bool enable_adaptation;
     bool enable_cbr;
     bool enable_dtx;
     bool enable_fec;

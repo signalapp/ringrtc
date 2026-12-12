@@ -32,6 +32,7 @@ typedef struct {
   uint32_t ssrc;
   uint32_t packets_sent;
   uint64_t bytes_sent;
+  double target_bitrate;
   double remote_fraction_lost;
   int32_t remote_packets_lost;
   double remote_jitter;

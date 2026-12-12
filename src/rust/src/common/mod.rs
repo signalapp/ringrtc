@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 pub use versioning::SemanticVersion;
 
 use crate::webrtc::{
-    media::{AudioDecoderConfig, AudioEncoderConfig},
+    media::{AUDIO_ADAPTATION_VERSION, AudioDecoderConfig, AudioEncoderConfig},
     peer_connection_factory::{AudioConfig, AudioJitterBufferConfig},
 };
 
@@ -916,6 +916,21 @@ impl CallConfig {
 
     pub fn with_dred_duration(mut self, dred_duration: u8) -> Self {
         self.audio_encoder_config.dred_duration = dred_duration;
+        self
+    }
+
+    pub fn with_enable_adaptation(mut self, enable_adaptation: bool) -> Self {
+        let config = &mut self.audio_encoder_config;
+        config.adaptation_version = enable_adaptation.then_some(AUDIO_ADAPTATION_VERSION);
+        if enable_adaptation {
+            config.initial_packet_size_ms = 60;
+            config.min_packet_size_ms = 60;
+            config.max_packet_size_ms = 120;
+            config.initial_bitrate_bps = 32000;
+            config.min_bitrate_bps = 16000;
+            config.max_bitrate_bps = 32000;
+            self.audio_rtcp_report_interval_ms = 2500;
+        }
         self
     }
 

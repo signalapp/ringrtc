@@ -1369,97 +1369,23 @@ async fn run_dred_flush_tests(test: &mut Test) -> Result<()> {
     Ok(())
 }
 
-async fn run_tcc_tests(test: &mut Test) -> Result<()> {
-    let tcc_values = [false, true];
-    let adaptation_values = 0..=1;
-    let min_bitrate_values = [32000, 24000, 16000];
-
-    let test_cases = iproduct!(tcc_values, adaptation_values, min_bitrate_values)
-        .map(|(enable_tcc, adaptation, min_bitrate_bps)| TestCaseConfig {
-            test_case_name: format!(
-                "tcc-{enable_tcc}_adaptation-{adaptation}_min-{min_bitrate_bps}"
-            ),
-            length_seconds: 60,
-            client_configs: vec![
-                CallConfig {
-                    audio: AudioConfig {
-                        input_name: "normal_12s".to_string(),
-                        min_bitrate_bps,
-                        adaptation,
-                        enable_tcc,
-                        generate_spectrogram: false,
-                        visqol_speech_analysis: false,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-                CallConfig {
-                    audio: AudioConfig {
-                        input_name: "normal_12s".to_string(),
-                        min_bitrate_bps,
-                        adaptation,
-                        enable_tcc,
-                        analysis_mode: AudioAnalysisMode::Chopped,
-                        generate_spectrogram: false,
-                        visqol_speech_analysis: true,
-                        visqol_audio_analysis: true,
-                        pesq_speech_analysis: true,
-                        plc_speech_analysis: true,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        })
-        .collect::<Vec<_>>();
-
-    test.run(
-        GroupConfig {
-            group_name: "tcc_tests".to_string(),
-            summary_report_columns: SummaryReportColumns {
-                show_visqol_mos_speech: true,
-                show_visqol_mos_audio: true,
-                show_pesq_mos: true,
-                show_plc_mos: true,
-                show_video: false,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-        test_cases,
-        vec![NetworkProfile::None, NetworkProfile::LimitedBandwidth(30)],
-    )
-    .await?;
-
-    Ok(())
-}
-
 async fn run_adaptation_tests(test: &mut Test) -> Result<()> {
-    let adaptation_values = [0, 1, 2, 3, 4, 5];
-
-    let test_cases = adaptation_values
+    let test_cases = [false, true]
         .into_iter()
-        .map(|adaptation| {
+        .map(|enable_adaptation| {
             let audio = AudioConfig {
                 input_name: "normal_12s".to_string(),
                 initial_bitrate_bps: 32000,
                 min_bitrate_bps: 16000,
                 max_bitrate_bps: 32000,
-                min_packet_size_ms: if matches!(adaptation, 2 | 3) { 20 } else { 60 },
-                max_packet_size_ms: if matches!(adaptation, 2 | 3 | 5) {
-                    120
-                } else {
-                    60
-                },
-                adaptation,
-                enable_tcc: (1..=4).contains(&adaptation),
+                max_packet_size_ms: 120,
+                enable_adaptation,
                 rtcp_report_interval_ms: 2500,
                 ..Default::default()
             };
 
             TestCaseConfig {
-                test_case_name: format!("adaptation-{adaptation}"),
+                test_case_name: format!("adaptation-{}", u8::from(enable_adaptation)),
                 length_seconds: 300,
                 client_configs: vec![
                     CallConfig {
@@ -1512,6 +1438,78 @@ async fn run_adaptation_tests(test: &mut Test) -> Result<()> {
             NetworkProfile::ShallowBufferChoke,
             NetworkProfile::BurstLossOnly,
             NetworkProfile::BriefSpikes,
+            NetworkProfile::SustainedChoke,
+        ],
+    )
+    .await?;
+
+    Ok(())
+}
+
+async fn run_adaptation_step_up_tests(test: &mut Test) -> Result<()> {
+    let test_cases = [false, true]
+        .into_iter()
+        .map(|enable_adaptation| {
+            let audio = AudioConfig {
+                input_name: "normal_12s".to_string(),
+                initial_bitrate_bps: 32000,
+                min_bitrate_bps: 16000,
+                max_bitrate_bps: 32000,
+                max_packet_size_ms: 120,
+                enable_adaptation,
+                rtcp_report_interval_ms: 2500,
+                ..Default::default()
+            };
+
+            TestCaseConfig {
+                test_case_name: format!("adaptation-{}", u8::from(enable_adaptation)),
+                length_seconds: 600,
+                client_configs: vec![
+                    CallConfig {
+                        audio: AudioConfig {
+                            generate_spectrogram: false,
+                            ..audio.clone()
+                        },
+                        ..Default::default()
+                    },
+                    CallConfig {
+                        audio: AudioConfig {
+                            analysis_mode: AudioAnalysisMode::Chopped,
+                            visqol_speech_analysis: true,
+                            visqol_audio_analysis: true,
+                            pesq_speech_analysis: true,
+                            plc_speech_analysis: true,
+                            ..audio
+                        },
+                        ..Default::default()
+                    },
+                ],
+                iterations: 3,
+                ..Default::default()
+            }
+        })
+        .collect::<Vec<_>>();
+
+    test.run(
+        GroupConfig {
+            group_name: "adaptation_step_up_tests".to_string(),
+            summary_report_columns: SummaryReportColumns {
+                show_visqol_mos_speech: true,
+                show_visqol_mos_audio: true,
+                show_pesq_mos: true,
+                show_plc_mos: true,
+                show_video: false,
+                show_delay_stats: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        test_cases,
+        vec![
+            NetworkProfile::ChokeThenClear,
+            NetworkProfile::SevereThenClear,
+            NetworkProfile::PartialRecovery,
+            NetworkProfile::HandoverThenClean,
             NetworkProfile::SustainedChoke,
         ],
     )
@@ -1642,8 +1640,8 @@ async fn main() -> Result<()> {
             "plc_tests" => run_plc_tests(test).await?,
             "dred_tests" => run_dred_tests(test).await?,
             "dred_flush_tests" => run_dred_flush_tests(test).await?,
-            "tcc_tests" => run_tcc_tests(test).await?,
             "adaptation_tests" => run_adaptation_tests(test).await?,
+            "adaptation_step_up_tests" => run_adaptation_step_up_tests(test).await?,
             _ => panic!("unknown test set \"{test_set_name}\""),
         }
         test.report().await?;

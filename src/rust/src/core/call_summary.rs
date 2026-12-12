@@ -17,7 +17,7 @@ use serde_json::json;
 use sketches_ddsketch::{Config, DDSketch};
 
 use crate::{
-    common::{CallEndReason, ConnectionState, Result},
+    common::{CallConfig, CallEndReason, ConnectionState, Result},
     core::{
         call_fsm::CallEvent, call_mutex::CallMutex, connection::ConnectionObserverEvent,
         group_call::RemoteDeviceState,
@@ -494,6 +494,7 @@ impl From<&AudioSenderStatsSnapshot> for StreamStats {
             packet_loss: Some(snapshot.remote_packets_lost_pct as f32),
             jitter: Some(snapshot.remote_jitter as f32),
             rtt: Some(snapshot.remote_rtt as f32),
+            audio_target_bitrate: Some(snapshot.target_bitrate),
             ..Default::default()
         }
     }
@@ -724,6 +725,7 @@ struct CallInfo {
     needs_stats_set: bool,
     // Quantile sketches
     quality_stats_sketches: QualityStatsSketches,
+    audio_adaptation_version: Option<u32>,
 }
 
 impl Default for CallInfo {
@@ -736,6 +738,7 @@ impl Default for CallInfo {
             stats_sets: Default::default(),
             needs_stats_set: false,
             quality_stats_sketches: Default::default(),
+            audio_adaptation_version: None,
         }
     }
 }
@@ -954,6 +957,16 @@ impl DirectCallSummary {
         }
     }
 
+    /// Saves the settings that the call runs with.
+    pub fn set_call_config(&self, call_config: &CallConfig) {
+        match self.lock() {
+            Ok(mut guard) => guard.set_call_config(call_config),
+            Err(error) => {
+                error!("Failed to set call config: {:?}", error);
+            }
+        }
+    }
+
     /// Processes a call event.
     pub fn on_call_event(&self, event: &CallEvent) {
         match self.lock() {
@@ -1035,6 +1048,11 @@ impl DirectCallSummaryInner {
             .update_limits(time_limit, stats_period)
     }
 
+    fn set_call_config(&mut self, call_config: &CallConfig) {
+        self.call_info.audio_adaptation_version =
+            call_config.audio_encoder_config.adaptation_version;
+    }
+
     fn build_call_summary(
         &self,
         call_id_hash: Option<Vec<u8>>,
@@ -1087,6 +1105,7 @@ impl DirectCallSummaryInner {
                 ice_connected_time: self.ice_connected_time.map(Into::into),
             }),
             stats_sets: self.call_info.stats_sets.to_proto(),
+            audio_adaptation_version: self.call_info.audio_adaptation_version,
             ..Default::default()
         };
 
@@ -1351,6 +1370,7 @@ impl GroupCallSummaryInner {
                 stream_summaries: Some(self.call_info.stream_summaries.to_proto()),
             }),
             stats_sets: self.call_info.stats_sets.to_proto(),
+            audio_adaptation_version: self.call_info.audio_adaptation_version,
             ..Default::default()
         };
 
@@ -1494,6 +1514,7 @@ mod test {
                     framerate: Some(30.0),
                     width: Some(1280),
                     height: Some(720),
+                    audio_target_bitrate: None,
                 });
             }
             // One outbound audio stream
@@ -1529,6 +1550,7 @@ mod test {
                     framerate: Some(30.0),
                     width: Some(1280),
                     height: Some(720),
+                    audio_target_bitrate: None,
                 });
                 stats_sets.push_stun_rtt(100.0);
             }

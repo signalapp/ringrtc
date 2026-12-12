@@ -115,6 +115,7 @@ pub struct AppOptionalUInt16 {
 pub struct AppCallConfig {
     pub dataMode: i32,
     pub dredDuration: u8,
+    pub enableAdaptation: bool,
     pub enableVp9Encode: bool,
     pub enableVp9Decode: bool,
     pub enableH265Encode: bool,
@@ -758,7 +759,8 @@ pub extern "C" fn ringrtcProceed(
         .with_enable_vp9_decode(callConfig.enableVp9Decode)
         .with_enable_h265_encode(callConfig.enableH265Encode)
         .with_enable_h265_decode(callConfig.enableH265Decode)
-        .with_dred_duration(callConfig.dredDuration);
+        .with_dred_duration(callConfig.dredDuration)
+        .with_enable_adaptation(callConfig.enableAdaptation);
     if callConfig.statsIntervalSecs.valid {
         config = config.with_stats_interval_secs(callConfig.statsIntervalSecs.value);
     }

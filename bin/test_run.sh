@@ -10,7 +10,7 @@ set -e
 # shellcheck source=bin/env.sh
 . "$(dirname "$0")"/env.sh
 
-# Tests that take < 1 minutes.
+# Tests that take < 1 minute.
 SMALL_CORRECTNESS_TESTS="examples_unittests \
   video_capture_tests \
   webrtc_lib_link_test \
@@ -32,7 +32,10 @@ SMALL_CORRECTNESS_TESTS="examples_unittests \
   common_video_unittests \
   webrtc_nonparallel_tests \
   audio_engine_tests \
-  modules_unittests"
+  modules_unittests \
+  rtp_rtcp_unittests \
+  video_timing_tests \
+  tools_unittests"
 
 # Tests that take > 1 minute.
 MEDIUM_CORRECTNESS_TESTS="rtc_unittests \
@@ -40,9 +43,11 @@ MEDIUM_CORRECTNESS_TESTS="rtc_unittests \
   audio_coding_unittests \
   slow_peer_connection_unittests \
   peerconnection_unittests \
-  test_support_unittests"
+  test_support_unittests \
+  video_coding_unittests \
+  audio_processing_unittests"
 
-# Tests that take > 10 minutes
+# Tests that take > 10 minutes.
 # video_tests: 17m5s
 # svc_tests: 60m (!)
 LARGE_CORRECTNESS_TESTS="video_tests \

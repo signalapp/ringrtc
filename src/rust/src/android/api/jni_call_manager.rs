@@ -166,6 +166,9 @@ pub unsafe extern "C" fn Java_org_signal_ringrtc_CallManager_ringrtcProceed(
             let dred_duration = env
                 .get_field(&jni_call_config, jni_str!("dredDuration"), &BYTE_TYPE)?
                 .into_byte()?;
+            let enable_adaptation = env
+                .get_field(&jni_call_config, jni_str!("enableAdaptation"), &BOOL_TYPE)?
+                .into_bool()?;
             let enable_vp9_encode = env
                 .get_field(&jni_call_config, jni_str!("enableVp9Encode"), &BOOL_TYPE)?
                 .into_bool()?;
@@ -189,6 +192,7 @@ pub unsafe extern "C" fn Java_org_signal_ringrtc_CallManager_ringrtcProceed(
             let mut call_config = CallConfig::default()
                 .with_data_mode(DataMode::from_i32(data_mode))
                 .with_dred_duration(dred_duration as u8)
+                .with_enable_adaptation(enable_adaptation)
                 .with_enable_vp9_encode(enable_vp9_encode)
                 .with_enable_vp9_decode(enable_vp9_decode)
                 .with_enable_h265_encode(enable_h265_encode)

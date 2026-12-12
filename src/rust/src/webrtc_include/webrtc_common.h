@@ -127,8 +127,8 @@ struct AudioEncoderConfig {
   // 0 (least complex) to 9 (most complex)
   int32_t complexity = 9;
 
-  // Adaptation method to use, 0 to disable
-  int32_t adaptation = 0;
+  // Adaptation is disabled by default
+  bool enable_adaptation = false;
 
   // CBR is used by default
   bool enable_cbr = true;

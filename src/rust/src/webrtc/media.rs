@@ -371,7 +371,7 @@ pub struct RffiAudioEncoderConfig {
 
     bandwidth: i32,
     complexity: i32,
-    adaptation: i32,
+    enable_adaptation: bool,
 
     enable_cbr: bool,
     enable_dtx: bool,
@@ -384,6 +384,9 @@ pub struct RffiAudioEncoderConfig {
     dnn_weights_data: *const c_void,
     dnn_weights_length: i32,
 }
+
+// Bump when the WebRTC adaptation algorithm changes.
+pub const AUDIO_ADAPTATION_VERSION: u32 = 1;
 
 // A nice form of RffiAudioEncoderConfig
 #[derive(Clone)]
@@ -404,7 +407,8 @@ pub struct AudioEncoderConfig {
 
     // Valid range: 0-10 (10 most complex)
     pub complexity: u8,
-    pub adaptation: i32,
+    // Unset when adaptation is disabled.
+    pub adaptation_version: Option<u32>,
 
     pub enable_cbr: bool,
     pub enable_dtx: bool,
@@ -430,7 +434,7 @@ impl std::fmt::Debug for AudioEncoderConfig {
             .field("max_bitrate_bps", &self.max_bitrate_bps)
             .field("bandwidth", &self.bandwidth)
             .field("complexity", &self.complexity)
-            .field("adaptation", &self.adaptation)
+            .field("adaptation_version", &self.adaptation_version)
             .field("enable_cbr", &self.enable_cbr)
             .field("enable_dtx", &self.enable_dtx)
             .field("enable_fec", &self.enable_fec)
@@ -457,7 +461,7 @@ impl Default for AudioEncoderConfig {
 
             bandwidth: AudioBandwidth::Auto,
             complexity: 9,
-            adaptation: 0,
+            adaptation_version: None,
 
             enable_cbr: true,
             enable_dtx: true,
@@ -487,7 +491,7 @@ impl AudioEncoderConfig {
             max_bitrate_bps: self.max_bitrate_bps,
             bandwidth: self.bandwidth as i32,
             complexity: self.complexity as i32,
-            adaptation: self.adaptation,
+            enable_adaptation: self.adaptation_version.is_some(),
             enable_cbr: self.enable_cbr,
             enable_dtx: self.enable_dtx,
             enable_fec: self.enable_fec,

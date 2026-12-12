@@ -711,6 +711,7 @@ export class RingRTCType {
       {
         dataMode: settings.dataMode,
         dredDuration: settings.dredDuration ?? 0,
+        enableAdaptation: settings.enableAdaptation ?? false,
         enableVp9Encode: settings.enableVp9Encode ?? true,
         enableVp9Decode: settings.enableVp9Decode ?? true,
         statsIntervalSecs: settings.statsIntervalSecs,
@@ -2153,6 +2154,7 @@ export class RingRTCType {
 type CallConfig = {
   dataMode: DataMode;
   dredDuration: number;
+  enableAdaptation: boolean;
   enableVp9Encode: boolean;
   enableVp9Decode: boolean;
   statsIntervalSecs?: number;
@@ -2164,6 +2166,7 @@ export type CallSettings = {
   dataMode: DataMode;
   audioLevelsIntervalMillis?: number;
   dredDuration?: number;
+  enableAdaptation?: boolean;
   enableVp9Encode?: boolean;
   enableVp9Decode?: boolean;
   // If present, sets the stats log interval

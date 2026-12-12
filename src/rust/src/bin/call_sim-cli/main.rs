@@ -22,7 +22,7 @@ use ringrtc::{
     core::group_call::GroupId,
     lite::sfu::{GroupMember, MembershipProof, UserId},
     webrtc::{
-        media::{AudioBandwidth, AudioDecoderConfig, AudioEncoderConfig},
+        media::{AUDIO_ADAPTATION_VERSION, AudioBandwidth, AudioDecoderConfig, AudioEncoderConfig},
         peer_connection_factory::{AudioConfig, AudioJitterBufferConfig, IceServer},
     },
 };
@@ -132,9 +132,9 @@ struct Args {
     #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=100))]
     min_packet_loss_percent: u8,
 
-    /// Whether to use adaptation when encoding audio. Set to 0 to disable (default).
-    #[arg(long, default_value_t = 0)]
-    adaptation: i32,
+    /// Whether to adapt the audio encoding to the network.
+    #[arg(long, action = clap::ArgAction::Set, default_value = "false")]
+    enable_adaptation: bool,
 
     /// The decoding complexity for audio.
     #[arg(long, default_value = None, value_parser = clap::value_parser!(u8).range(0..=10))]
@@ -331,7 +331,7 @@ fn main() -> Result<()> {
             max_bitrate_bps: args.max_bitrate_bps,
             bandwidth: args.bandwidth,
             complexity: args.complexity,
-            adaptation: args.adaptation,
+            adaptation_version: args.enable_adaptation.then_some(AUDIO_ADAPTATION_VERSION),
             enable_cbr: args.cbr,
             enable_dtx: args.dtx,
             enable_fec: args.fec,

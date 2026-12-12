@@ -938,7 +938,7 @@ pub async fn start_playout(
             "sh",
             "-c",
             &format!(
-                "for i in $(seq 0 {}); do pw-cat --raw --playback --format=s16 --rate=48000 --channels=2 --target=input_sink - < /media/{} > /report/pwplay_{}.log 2>&1; done",
+                "for i in $(seq 0 {}); do cat /media/{}; done | pw-cat --raw --playback --format=s16 --rate=48000 --channels=2 --target=input_sink - > /report/pwplay_{}.log 2>&1",
                 loops,
                 input_file,
                 name
@@ -1206,7 +1206,10 @@ pub async fn start_cli(
 
     args.push(format!("--bandwidth={}", call_config.audio.bandwidth));
     args.push(format!("--complexity={}", call_config.audio.complexity));
-    args.push(format!("--adaptation={}", call_config.audio.adaptation));
+    args.push(format!(
+        "--enable-adaptation={}",
+        call_config.audio.enable_adaptation
+    ));
 
     args.push(format!("--cbr={}", call_config.audio.enable_cbr));
     args.push(format!("--dtx={}", call_config.audio.enable_dtx));

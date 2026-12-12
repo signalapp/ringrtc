@@ -232,6 +232,7 @@ pub struct AudioSenderStatsSnapshot {
     pub remote_jitter: f64,
     pub remote_rtt: f64,
     pub audio_energy: f64,
+    pub target_bitrate: u32,
 }
 
 impl Display for AudioSenderStatsSnapshot {
@@ -245,6 +246,7 @@ impl Display for AudioSenderStatsSnapshot {
             remote_jitter,
             remote_rtt,
             audio_energy,
+            target_bitrate,
         } = self;
         write!(
             f,
@@ -256,7 +258,8 @@ impl Display for AudioSenderStatsSnapshot {
             {remote_packets_lost_pct:.1}%,\
             {remote_jitter:.0}ms,\
             {remote_rtt:.0}ms,\
-            {audio_energy:.3}",
+            {audio_energy:.3},\
+            {target_bitrate}bps",
             Self::LOG_MARKER,
         )
     }
@@ -272,7 +275,8 @@ impl AudioSenderStatsSnapshot {
         remote_packets_lost_pct,\
         remote_jitter,\
         remote_round_trip_time,\
-        audio_energy";
+        audio_energy,\
+        target_bitrate";
 
     fn derive(
         curr_stats: &AudioSenderStatistics,
@@ -302,6 +306,7 @@ impl AudioSenderStatsSnapshot {
             remote_jitter,
             remote_rtt,
             audio_energy: audio_energy_delta,
+            target_bitrate: curr_stats.target_bitrate as u32,
         }
     }
 }
@@ -1207,6 +1212,7 @@ pub struct AudioSenderStatistics {
     pub ssrc: u32,
     pub packets_sent: u32,
     pub bytes_sent: u64,
+    pub target_bitrate: f64,
     pub remote_fraction_lost: f64,
     pub remote_packets_lost: i32,
     pub remote_jitter: f64,

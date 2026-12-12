@@ -847,7 +847,7 @@ impl ClientLogReport {
                 .filter_map(|value| f32::from_str(value).ok())
                 .collect();
             match (&cap["record"], values.as_slice()) {
-                ("config", [_, bitrate, _, _, packet_length, ..]) => {
+                ("config", [bitrate, _, _, packet_length, ..]) => {
                     audio_adaptation
                         .out_bitrate
                         .data
@@ -881,12 +881,14 @@ impl ClientLogReport {
                         .data
                         .push_with_index(index, bitrate / 1000.0);
                 }
-                ("rtt", [rtt]) => audio_adaptation.in_rtt.data.push_with_index(index, *rtt),
-                ("loss", [fraction]) => {
+                ("report", [fraction, rtt @ ..]) => {
                     audio_adaptation
                         .in_loss
                         .data
                         .push_with_index(index, fraction * 100.0);
+                    if let [rtt] = rtt {
+                        audio_adaptation.in_rtt.data.push_with_index(index, *rtt);
+                    }
                 }
                 _ => {}
             }
@@ -1640,7 +1642,7 @@ impl Report {
         let client_log_report = ClientLogReport::build(
             &format!("{}/{}.log", test_case.test_path, client.name),
             &client.name,
-            client_config.audio.adaptation > 0,
+            client_config.audio.enable_adaptation,
         )
         .await?;
 
@@ -1666,7 +1668,7 @@ impl Report {
                 .iter()
                 .any(|config| config.video.input_name.is_some())
                 || client_config.video.input_name.is_some(),
-            show_adaptation: client_config.audio.adaptation > 0,
+            show_adaptation: client_config.audio.enable_adaptation,
             iterations: test_case_config.iterations,
         })
     }

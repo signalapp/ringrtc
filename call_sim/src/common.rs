@@ -474,8 +474,8 @@ pub struct AudioConfig {
     pub bandwidth: AudioBandwidth,
     /// The Opus complexity value to use.
     pub complexity: u8,
-    /// The adaptation method to use. 0 means no adaptation (the default).
-    pub adaptation: i32,
+    /// Flag to enable audio adaptation.
+    pub enable_adaptation: bool,
     /// Flag to enable the Opus constant bitrate mode.
     pub enable_cbr: bool,
     /// Flag to enable the Opus DTX.
@@ -549,7 +549,7 @@ impl Default for AudioConfig {
             max_bitrate_bps: 32000,
             bandwidth: AudioBandwidth::Auto,
             complexity: 9,
-            adaptation: 0,
+            enable_adaptation: false,
             enable_cbr: true,
             enable_dtx: true,
             enable_fec: false,
@@ -849,6 +849,14 @@ pub enum NetworkProfile {
     BriefSpikes,
     /// 28 kbps for the whole call, 500 ms queue, 80 ms RTT.
     SustainedChoke,
+    /// [NetworkProfile::SustainedChoke] from 20 to 120 s, then 150 kbps.
+    ChokeThenClear,
+    /// [NetworkProfile::ChokedAccessSevere] with one drop, from 20 to 150 s.
+    SevereThenClear,
+    /// [NetworkProfile::SevereThenClear] recovering to only 36 kbps.
+    PartialRecovery,
+    /// [NetworkProfile::NominalAccess] dropping to 8 kbps from 30 to 40 s.
+    HandoverThenClean,
 }
 
 /// A bottleneck link whose capacity drops at scheduled times.
@@ -977,6 +985,10 @@ impl NetworkProfile {
             NetworkProfile::BurstLossOnly => "burst_loss_only".to_string(),
             NetworkProfile::BriefSpikes => "brief_spikes".to_string(),
             NetworkProfile::SustainedChoke => "sustained_choke".to_string(),
+            NetworkProfile::ChokeThenClear => "choke_then_clear".to_string(),
+            NetworkProfile::SevereThenClear => "severe_then_clear".to_string(),
+            NetworkProfile::PartialRecovery => "partial_recovery".to_string(),
+            NetworkProfile::HandoverThenClean => "handover_then_clean".to_string(),
         }
     }
 
@@ -1133,6 +1145,31 @@ impl NetworkProfile {
                 rtt_ms: 80,
                 capacity_kbps: 28,
                 queue_ms: 500,
+                ..NOMINAL_ACCESS
+            }
+            .config(),
+            NetworkProfile::ChokeThenClear => Bottleneck {
+                rtt_ms: 80,
+                queue_ms: 500,
+                reduced_capacity_kbps: 28,
+                drops: const { &[(Duration::from_secs(20), Duration::from_secs(100))] },
+                ..NOMINAL_ACCESS
+            }
+            .config(),
+            NetworkProfile::SevereThenClear => Bottleneck {
+                drops: const { &[(Duration::from_secs(20), Duration::from_secs(130))] },
+                ..CHOKED_ACCESS_SEVERE
+            }
+            .config(),
+            NetworkProfile::PartialRecovery => Bottleneck {
+                capacity_kbps: 36,
+                drops: const { &[(Duration::from_secs(20), Duration::from_secs(130))] },
+                ..CHOKED_ACCESS_SEVERE
+            }
+            .config(),
+            NetworkProfile::HandoverThenClean => Bottleneck {
+                reduced_capacity_kbps: 8,
+                drops: const { &[(Duration::from_secs(30), Duration::from_secs(10))] },
                 ..NOMINAL_ACCESS
             }
             .config(),

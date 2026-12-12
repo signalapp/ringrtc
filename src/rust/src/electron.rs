@@ -979,6 +979,9 @@ fn proceed(mut cx: FunctionContext) -> JsResult<JsValue> {
     let dred_duration = js_call_config
         .get::<JsNumber, _, _>(&mut cx, "dredDuration")?
         .value(&mut cx) as u8;
+    let enable_adaptation = js_call_config
+        .get::<JsBoolean, _, _>(&mut cx, "enableAdaptation")?
+        .value(&mut cx);
     let enable_vp9_encode = js_call_config
         .get::<JsBoolean, _, _>(&mut cx, "enableVp9Encode")?
         .value(&mut cx);
@@ -1047,6 +1050,7 @@ fn proceed(mut cx: FunctionContext) -> JsResult<JsValue> {
         let mut call_config = CallConfig::default()
             .with_data_mode(DataMode::from_i32(data_mode))
             .with_dred_duration(dred_duration)
+            .with_enable_adaptation(enable_adaptation)
             .with_enable_vp9_encode(enable_vp9_encode)
             .with_enable_vp9_decode(enable_vp9_decode);
         if let Some(secs) = stats_interval_secs {
