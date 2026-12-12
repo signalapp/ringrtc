@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.78.1
+
+- ci: install unzip for windows
+
 ## v2.78.0
 
 - Update to webrtc 8127b

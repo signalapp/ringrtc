@@ -1811,7 +1811,7 @@ extern jobject Rust_getJavaMediaStreamObject(Borrowed_RffiJavaMediaStream rffi_j
 #endif
 
 #if defined(TARGET_OS_IOS)
-void ringrtcVersion_2_78_0(void);
+void ringrtcVersion_2_78_1(void);
 #endif
 
 #if defined(TARGET_OS_IOS)
