@@ -684,7 +684,7 @@ dependencies = [
 
 [[package]]
 name = "protobuf"
-version = "2.77.0"
+version = "2.78.0"
 dependencies = [
  "prost-build",
  "tonic-prost-build",

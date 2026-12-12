@@ -1,5 +1,23 @@
 # Changelog
 
+## v2.78.0
+
+- Update to webrtc 8127b
+  - Merge m158 from upstream (8127a)
+  - Audio adaptation support
+
+- Implement audio adaptation for bottlenecks
+
+- Fix stats_observer codec fields to be CSV compliant
+
+- Update npm dependencies
+
+- Remove old rust-lint-check script
+
+- CI:
+  - Cache apt downloads for Linux electron jobs
+  - Implement Bump Version workflow
+
 ## v2.77.0
 
 - android: update support for per-call codec flagging

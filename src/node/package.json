@@ -1,6 +1,6 @@
 {
   "name": "@signalapp/ringrtc",
-  "version": "2.77.0",
+  "version": "2.78.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/signalapp/ringrtc.git",
